@@ -86,6 +86,7 @@ fun ChatScreen(
     onNewSession: () -> Unit,
     onSwitchModel: (ModelInfo) -> Unit,
     onReloadModels: () -> Unit,
+    onOpenProviderManager: () -> Unit,
     onSetThinking: (String) -> Unit,
     onCompact: () -> Unit,
     onQuickCommand: (command: String, label: String) -> Unit,
@@ -175,8 +176,9 @@ fun ChatScreen(
             AssistChip(
                 onClick = { showModelSheet = true },
                 label = {
+                    val m = state.currentModel
                     Text(
-                        text = state.currentModel?.displayName ?: "选择模型",
+                        text = if (m != null && m.id != "unknown") m.displayName else "选择模型",
                         fontSize = 11.sp,
                         maxLines = 1,
                     )
@@ -184,6 +186,10 @@ fun ChatScreen(
                 leadingIcon = {
                     Icon(Icons.Rounded.Tune, null, modifier = Modifier.size(14.dp), tint = EmeraldAccent)
                 },
+            )
+            AssistChip(
+                onClick = onOpenProviderManager,
+                label = { Text("中转站", fontSize = 11.sp) },
             )
             AssistChip(
                 onClick = { showModelSheet = true },
@@ -280,7 +286,7 @@ fun ChatScreen(
                 label = { Text("内存", fontSize = 11.sp) },
             )
             AssistChip(
-                onClick = onOpenTerminal,
+                onClick = onOpenProviderManager,
                 label = { Text("/provider", fontSize = 11.sp) },
             )
         }
@@ -350,8 +356,18 @@ fun ChatScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text("切换模型与思考等级", fontWeight = FontWeight.SemiBold, fontSize = 16.sp, color = TextPrimary)
-                    IconButton(onClick = onReloadModels) {
-                        Icon(Icons.Rounded.Refresh, "刷新模型列表", tint = EmeraldAccent)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        TextButton(
+                            onClick = {
+                                showModelSheet = false
+                                onOpenProviderManager()
+                            },
+                        ) {
+                            Text("管理中转站", fontSize = 12.sp, color = EmeraldAccent)
+                        }
+                        IconButton(onClick = onReloadModels) {
+                            Icon(Icons.Rounded.Refresh, "刷新模型列表", tint = EmeraldAccent)
+                        }
                     }
                 }
 
@@ -380,6 +396,7 @@ fun ChatScreen(
                     onValueChange = { modelSearch = it },
                     placeholder = { Text("搜索 provider 或模型 ID") },
                     singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth(),
                 )
 
@@ -390,6 +407,39 @@ fun ChatScreen(
                         m.displayName.lowercase().contains(q)
                 }
 
+                if (filtered.isEmpty()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 24.dp)
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(SlateBg)
+                            .border(1.dp, SlateBorder, RoundedCornerShape(18.dp))
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = if (state.availableModels.isEmpty()) "当前没有可用模型" else "没有匹配的模型",
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 13.sp,
+                            color = TextPrimary,
+                        )
+                        Text(
+                            text = "如果已安装 @blueocean223/pi-provider，请点下方「管理中转站」检查 ~/.pi/agent/models.json 是否存在、apiKey 是否填好（避免 \$ENV_VAR 未导出）或直接添加中转站。",
+                            fontSize = 12.sp,
+                            color = TextSecondary,
+                        )
+                        Button(
+                            onClick = {
+                                showModelSheet = false
+                                onOpenProviderManager()
+                            },
+                            shape = androidx.compose.foundation.shape.CircleShape,
+                        ) {
+                            Text("打开中转站管理 / 诊断")
+                        }
+                    }
+                } else {
                 LazyColumn(
                     modifier = Modifier.fillMaxWidth().weight(1f, fill = false),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -436,6 +486,7 @@ fun ChatScreen(
                             }
                         }
                     }
+                }
                 }
             }
         }

@@ -230,7 +230,20 @@ class PiRpcClient(
     suspend fun getState(): SessionState {
         val resp = sendCommand("get_state")
         if (!resp.success) throw PiRpcException(resp.error ?: "get_state failed")
-        return RpcJson.codec.decodeFromJsonElement(resp.data ?: JsonObject(emptyMap()))
+        val obj = resp.data as? JsonObject ?: return SessionState()
+        return runCatching { RpcJson.codec.decodeFromJsonElement<SessionState>(obj) }.getOrElse {
+            SessionState(
+                model = obj["model"]?.let { parseModelInfo(it) },
+                thinkingLevel = obj["thinkingLevel"]?.jsonPrimitive?.contentOrNull ?: "off",
+                isStreaming = obj["isStreaming"]?.jsonPrimitive?.booleanOrNull == true,
+                isCompacting = obj["isCompacting"]?.jsonPrimitive?.booleanOrNull == true,
+                sessionFile = obj["sessionFile"]?.jsonPrimitive?.contentOrNull,
+                sessionId = obj["sessionId"]?.jsonPrimitive?.contentOrNull,
+                sessionName = obj["sessionName"]?.jsonPrimitive?.contentOrNull,
+                messageCount = obj["messageCount"]?.jsonPrimitive?.contentOrNull?.toIntOrNull() ?: 0,
+                pendingMessageCount = obj["pendingMessageCount"]?.jsonPrimitive?.contentOrNull?.toIntOrNull() ?: 0,
+            )
+        }
     }
 
     suspend fun getMessages(): JsonArray {
@@ -243,9 +256,7 @@ class PiRpcClient(
         val resp = sendCommand("get_available_models")
         if (!resp.success) throw PiRpcException(resp.error ?: "get_available_models failed")
         val arr = (resp.data as? JsonObject)?.get("models") as? JsonArray ?: return emptyList()
-        return arr.mapNotNull { elem ->
-            runCatching { RpcJson.codec.decodeFromJsonElement<ModelInfo>(elem) }.getOrNull()
-        }
+        return arr.mapNotNull { elem -> parseModelInfo(elem) }
     }
 
     suspend fun setModel(provider: String, modelId: String): ModelInfo? {
@@ -254,9 +265,7 @@ class PiRpcClient(
             put("modelId", modelId)
         }
         if (!resp.success) throw PiRpcException(resp.error ?: "set_model failed")
-        return resp.data?.let {
-            runCatching { RpcJson.codec.decodeFromJsonElement<ModelInfo>(it) }.getOrNull()
-        }
+        return resp.data?.let { parseModelInfo(it) }
     }
 
     suspend fun getAvailableThinkingLevels(): List<String> {
@@ -317,3 +326,39 @@ class PiRpcClient(
         scope.cancel()
     }
 }
+
+internal fun parseModelInfo(elem: kotlinx.serialization.json.JsonElement): ModelInfo? {
+    val obj = elem as? JsonObject ?: return null
+    val id = obj["id"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+    if (id.isEmpty()) return null
+    fun numInt(key: String): Int {
+        val raw = obj[key]?.jsonPrimitive?.contentOrNull ?: return 0
+        return raw.toIntOrNull() ?: raw.toDoubleOrNull()?.toInt() ?: 0
+    }
+    fun numDouble(parent: JsonObject?, key: String): Double {
+        val raw = parent?.get(key)?.jsonPrimitive?.contentOrNull ?: return 0.0
+        return raw.toDoubleOrNull() ?: 0.0
+    }
+    val costObj = obj["cost"] as? JsonObject
+    val inputArr = (obj["input"] as? JsonArray)?.mapNotNull {
+        runCatching { it.jsonPrimitive.contentOrNull }.getOrNull()
+    }.orEmpty()
+    return ModelInfo(
+        id = id,
+        name = obj["name"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+        provider = obj["provider"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+        api = obj["api"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+        baseUrl = obj["baseUrl"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+        reasoning = runCatching { obj["reasoning"]?.jsonPrimitive?.booleanOrNull }.getOrNull() == true,
+        input = inputArr,
+        contextWindow = numInt("contextWindow"),
+        maxTokens = numInt("maxTokens"),
+        cost = ModelCost(
+            input = numDouble(costObj, "input"),
+            output = numDouble(costObj, "output"),
+            cacheRead = numDouble(costObj, "cacheRead"),
+            cacheWrite = numDouble(costObj, "cacheWrite"),
+        ),
+    )
+}
+

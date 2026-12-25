@@ -3,7 +3,9 @@ package dev.pipocket.app.ui
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import dev.pipocket.app.data.CustomProviderEntry
 import dev.pipocket.app.data.HostRepository
+import dev.pipocket.app.data.ModelsJsonStore
 import dev.pipocket.app.service.SshForegroundService
 import dev.pipocket.rpc.ChatEntry
 import dev.pipocket.rpc.ExtensionUiRequest
@@ -76,6 +78,11 @@ data class AppUiState(
     val terminalOutput: String = "",
     val terminalConnected: Boolean = false,
     val stderrLog: List<String> = emptyList(),
+    val showProviderSheet: Boolean = false,
+    val isManagingProviders: Boolean = false,
+    val customProviders: List<CustomProviderEntry> = emptyList(),
+    val modelsJsonRaw: String? = null,
+    val modelsDiagnostic: String? = null,
 )
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -420,6 +427,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun sendPrompt(rawText: String, streamingBehavior: String? = null) {
         val text = rawText.trim()
         if (text.isEmpty()) return
+        if (text == "/provider" || text.startsWith("/provider ")) {
+            openProviderManager()
+            return
+        }
+        if (text == "/login" || text.startsWith("/login ")) {
+            _state.update {
+                it.copy(
+                    transcript = it.transcript.copy(
+                        entries = it.transcript.entries + ChatEntry.SystemNotice(
+                            id = "notice-${UUID.randomUUID()}",
+                            text = "RPC 模式无法直接弹出交互式 /login。你可以点击上方「中转站」直接配置 API Key / Base URL，或打开终端运行交互式 pi 执行 /login 或 /provider。",
+                            isError = false,
+                        ),
+                    ),
+                )
+            }
+            return
+        }
         val client = rpc ?: run {
             _state.update { it.copy(errorBanner = "Pi RPC 尚未连接") }
             return
@@ -455,9 +480,135 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     client.prompt(text)
                 }
             } catch (t: Throwable) {
-                _state.update { it.copy(errorBanner = "发送失败: ${t.message}") }
+                val errMsg = t.message ?: t::class.simpleName ?: "发送失败"
+                _state.update {
+                    it.copy(
+                        transcript = it.transcript.copy(
+                            entries = it.transcript.entries + ChatEntry.SystemNotice(
+                                id = "err-${UUID.randomUUID()}",
+                                text = errMsg,
+                                isError = true,
+                            ),
+                        ),
+                    )
+                }
             }
         }
+    }
+
+    fun openProviderManager() {
+        _state.update { it.copy(showProviderSheet = true) }
+        refreshProviders()
+    }
+
+    fun dismissProviderManager() {
+        _state.update { it.copy(showProviderSheet = false) }
+    }
+
+    fun refreshProviders() {
+        viewModelScope.launch {
+            _state.update { it.copy(isManagingProviders = true) }
+            runCatching {
+                val connection = ensureConnected()
+                val raw = ServerOps.readModelsJson(connection)
+                val parsed = ModelsJsonStore.parseProviders(raw)
+                val diag = runCatching { ServerOps.diagnosePiModels(connection) }.getOrNull()
+                _state.update {
+                    it.copy(
+                        isManagingProviders = false,
+                        modelsJsonRaw = raw,
+                        customProviders = parsed,
+                        modelsDiagnostic = diag,
+                    )
+                }
+            }.onFailure { err ->
+                _state.update {
+                    it.copy(
+                        isManagingProviders = false,
+                        errorBanner = "读取模型配置失败: ${err.message}",
+                    )
+                }
+            }
+        }
+    }
+
+    fun saveProvider(entry: CustomProviderEntry) {
+        viewModelScope.launch {
+            _state.update { it.copy(isManagingProviders = true) }
+            runCatching {
+                val connection = ensureConnected()
+                val currentRaw = ServerOps.readModelsJson(connection)
+                val nextJson = ModelsJsonStore.upsertProvider(currentRaw, entry)
+                val res = ServerOps.writeModelsJson(connection, nextJson)
+                if (res.exitCode != 0) {
+                    error(res.stderr.ifBlank { "写入 models.json 失败 (exit ${res.exitCode})" })
+                }
+                val parsed = ModelsJsonStore.parseProviders(nextJson)
+                val diag = runCatching { ServerOps.diagnosePiModels(connection) }.getOrNull()
+                _state.update {
+                    it.copy(
+                        isManagingProviders = false,
+                        modelsJsonRaw = nextJson,
+                        customProviders = parsed,
+                        modelsDiagnostic = diag,
+                        infoBanner = "已保存提供商: ${entry.id}",
+                    )
+                }
+                val proj = _state.value.activeProject
+                if (proj != null && _state.value.screen == AppScreen.CHAT) {
+                    openProject(proj, continueLast = true)
+                }
+            }.onFailure { err ->
+                _state.update {
+                    it.copy(
+                        isManagingProviders = false,
+                        errorBanner = "保存提供商失败: ${err.message}",
+                    )
+                }
+            }
+        }
+    }
+
+    fun deleteProvider(providerId: String) {
+        viewModelScope.launch {
+            _state.update { it.copy(isManagingProviders = true) }
+            runCatching {
+                val connection = ensureConnected()
+                val currentRaw = ServerOps.readModelsJson(connection)
+                val nextJson = ModelsJsonStore.removeProvider(currentRaw, providerId)
+                val res = ServerOps.writeModelsJson(connection, nextJson)
+                if (res.exitCode != 0) {
+                    error(res.stderr.ifBlank { "更新 models.json 失败 (exit ${res.exitCode})" })
+                }
+                val parsed = ModelsJsonStore.parseProviders(nextJson)
+                val diag = runCatching { ServerOps.diagnosePiModels(connection) }.getOrNull()
+                _state.update {
+                    it.copy(
+                        isManagingProviders = false,
+                        modelsJsonRaw = nextJson,
+                        customProviders = parsed,
+                        modelsDiagnostic = diag,
+                        infoBanner = "已删除提供商: $providerId",
+                    )
+                }
+                val proj = _state.value.activeProject
+                if (proj != null && _state.value.screen == AppScreen.CHAT) {
+                    openProject(proj, continueLast = true)
+                }
+            }.onFailure { err ->
+                _state.update {
+                    it.copy(
+                        isManagingProviders = false,
+                        errorBanner = "删除提供商失败: ${err.message}",
+                    )
+                }
+            }
+        }
+    }
+
+    fun openPiInTerminal() {
+        _state.update { it.copy(showProviderSheet = false, screen = AppScreen.TERMINAL, errorBanner = null) }
+        openTerminal(initialCommand = "export PATH=\"\$HOME/.pi/agent/bin:\$HOME/.local/bin:\$PATH\"; pi")
     }
 
     fun abortRun() {

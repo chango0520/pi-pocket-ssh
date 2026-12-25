@@ -14,14 +14,17 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material3.AlertDialog
@@ -31,10 +34,17 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -43,6 +53,7 @@ import dev.pipocket.app.ui.MainViewModel
 import dev.pipocket.app.ui.screens.ChatScreen
 import dev.pipocket.app.ui.screens.HostSetupScreen
 import dev.pipocket.app.ui.screens.ProjectsScreen
+import dev.pipocket.app.ui.screens.ProviderManagerSheet
 import dev.pipocket.app.ui.screens.TerminalScreen
 import dev.pipocket.app.ui.theme.AccentSoft
 import dev.pipocket.app.ui.theme.EmeraldAccent
@@ -63,8 +74,10 @@ class MainActivity : ComponentActivity() {
         setContent {
             PiPocketTheme {
                 val state by viewModel.state.collectAsStateWithLifecycle()
+                val clipboard = LocalClipboardManager.current
                 val bannerText = state.errorBanner ?: state.infoBanner
                 val isError = state.errorBanner != null
+                var expandedError by remember { mutableStateOf<String?>(null) }
 
                 LaunchedEffect(state.infoBanner, state.errorBanner) {
                     if (state.errorBanner == null && state.infoBanner != null) {
@@ -73,7 +86,7 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
-                androidx.compose.foundation.layout.Column(
+                Column(
                     modifier = Modifier
                         .fillMaxSize()
                         .background(SlateBg)
@@ -87,7 +100,7 @@ class MainActivity : ComponentActivity() {
                             .fillMaxWidth()
                             .padding(horizontal = 16.dp, vertical = 6.dp),
                     ) {
-                        val shape = if (isError) RoundedCornerShape(18.dp) else CircleShape
+                        val shape = CircleShape
                         Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                             Row(
                                 modifier = Modifier
@@ -98,7 +111,13 @@ class MainActivity : ComponentActivity() {
                                         if (isError) RoseError.copy(alpha = 0.55f) else EmeraldAccent.copy(alpha = 0.45f),
                                         shape,
                                     )
-                                    .clickable { viewModel.clearBanners() }
+                                    .clickable {
+                                        if (isError && (bannerText?.length ?: 0) > 40) {
+                                            expandedError = bannerText
+                                        } else {
+                                            viewModel.clearBanners()
+                                        }
+                                    }
                                     .padding(horizontal = 14.dp, vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -110,17 +129,21 @@ class MainActivity : ComponentActivity() {
                                         .background(if (isError) RoseError else EmeraldAccent),
                                 )
                                 Text(
-                                    text = bannerText.orEmpty(),
+                                    text = bannerText.orEmpty().replace('\n', ' '),
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.Medium,
                                     color = if (isError) RoseError else TextPrimary,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f, fill = false),
                                 )
                                 Icon(
                                     imageVector = Icons.Rounded.Close,
                                     contentDescription = "关闭",
                                     tint = TextSecondary,
-                                    modifier = Modifier.size(14.dp),
+                                    modifier = Modifier
+                                        .size(16.dp)
+                                        .clickable { viewModel.clearBanners() },
                                 )
                             }
                         }
@@ -151,6 +174,7 @@ class MainActivity : ComponentActivity() {
                                 onNewSession = viewModel::newSession,
                                 onSwitchModel = viewModel::switchModel,
                                 onReloadModels = viewModel::reloadModels,
+                                onOpenProviderManager = viewModel::openProviderManager,
                                 onSetThinking = viewModel::setThinkingLevel,
                                 onCompact = viewModel::compactContext,
                                 onQuickCommand = viewModel::runQuickCommand,
@@ -172,6 +196,55 @@ class MainActivity : ComponentActivity() {
                             )
                         }
                     }
+                }
+
+                if (state.showProviderSheet) {
+                    ProviderManagerSheet(
+                        providers = state.customProviders,
+                        diagnostic = state.modelsDiagnostic,
+                        isBusy = state.isManagingProviders,
+                        onDismiss = viewModel::dismissProviderManager,
+                        onRefresh = viewModel::refreshProviders,
+                        onSaveProvider = viewModel::saveProvider,
+                        onDeleteProvider = viewModel::deleteProvider,
+                        onOpenPiInTerminal = viewModel::openPiInTerminal,
+                    )
+                }
+
+                expandedError?.let { fullErr ->
+                    AlertDialog(
+                        onDismissRequest = { expandedError = null },
+                        containerColor = SlateSurface,
+                        shape = RoundedCornerShape(24.dp),
+                        title = { Text("错误详情", color = RoseError, fontWeight = FontWeight.Bold) },
+                        text = {
+                            Text(
+                                text = fullErr,
+                                fontSize = 12.sp,
+                                fontFamily = FontFamily.Monospace,
+                                color = TextPrimary,
+                                modifier = Modifier.verticalScroll(rememberScrollState()),
+                            )
+                        },
+                        confirmButton = {
+                            Button(
+                                onClick = {
+                                    clipboard.setText(AnnotatedString(fullErr))
+                                    expandedError = null
+                                },
+                                shape = CircleShape,
+                            ) { Text("复制") }
+                        },
+                        dismissButton = {
+                            TextButton(
+                                onClick = {
+                                    expandedError = null
+                                    viewModel.clearBanners()
+                                },
+                                shape = CircleShape,
+                            ) { Text("关闭") }
+                        },
+                    )
                 }
 
                 state.pendingHostKeyPrompt?.let { prompt ->

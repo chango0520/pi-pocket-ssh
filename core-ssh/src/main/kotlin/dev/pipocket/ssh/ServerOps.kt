@@ -135,6 +135,45 @@ object ServerOps {
         return ssh.exec(cmd, timeoutMs = 45_000L)
     }
 
+    suspend fun readModelsJson(ssh: SshConnection): String? {
+        val cmd = """
+            FILE="${'$'}HOME/.pi/agent/models.json"
+            if [ -f "${'$'}FILE" ]; then cat "${'$'}FILE"; else printf "__MISSING__"; fi
+        """.trimIndent()
+        val res = ssh.exec(cmd)
+        val out = res.stdout
+        return if (out == "__MISSING__" || out.isBlank()) null else out
+    }
+
+    suspend fun writeModelsJson(ssh: SshConnection, jsonContent: String): ExecResult {
+        val b64 = java.util.Base64.getEncoder().encodeToString(jsonContent.toByteArray(Charsets.UTF_8))
+        val cmd = """
+            DIR="${'$'}HOME/.pi/agent"
+            TMP="${'$'}DIR/models.json.tmp"
+            mkdir -p "${'$'}DIR"
+            printf '%s' '$b64' | base64 -d > "${'$'}TMP" && chmod 600 "${'$'}TMP" && mv "${'$'}TMP" "${'$'}DIR/models.json"
+        """.trimIndent()
+        return ssh.exec(cmd)
+    }
+
+    suspend fun diagnosePiModels(ssh: SshConnection): String {
+        val cmd = """
+            export PATH="${'$'}HOME/.pi/agent/bin:${'$'}HOME/.local/bin:${'$'}PATH"
+            echo "models.json:"
+            if [ -f "${'$'}HOME/.pi/agent/models.json" ]; then ls -l "${'$'}HOME/.pi/agent/models.json"; else echo "  (不存在)"; fi
+            echo "--- pi --list-models ---"
+            pi --list-models 2>&1 | head -n 40
+        """.trimIndent()
+        val res = ssh.exec(cmd, timeoutMs = 20_000L)
+        return buildString {
+            if (res.stdout.isNotBlank()) append(res.stdout.trim())
+            if (res.stderr.isNotBlank()) {
+                if (isNotEmpty()) append("\n")
+                append(res.stderr.trim())
+            }
+        }.ifBlank { "(无输出)" }
+    }
+
     private fun parseMemory(mem: String, swap: String): MemorySnapshot? {
         val mp = mem.split('/')
         if (mp.size != 2) return null
