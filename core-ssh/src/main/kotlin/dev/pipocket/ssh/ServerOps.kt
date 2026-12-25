@@ -115,21 +115,63 @@ object ServerOps {
         return ssh.exec(buildDeleteProjectCommand(workspaceRoot, projectPath))
     }
 
+    suspend fun fetchWorkspaceSummary(
+        ssh: SshConnection,
+        workspaceRoot: String,
+    ): Pair<HostProbe, List<ProjectDir>> {
+        val rootExpr = expandTildeForShell(workspaceRoot)
+        val script = """
+            export PATH="${'$'}HOME/.pi/agent/bin:${'$'}HOME/.local/bin:${'$'}PATH"
+            echo "USER=${'$'}(whoami)"
+            if command -v pi >/dev/null 2>&1; then echo "PI=${'$'}(pi --version 2>/dev/null | head -n1)"; else echo "PI="; fi
+            ROOT=$rootExpr
+            mkdir -p "${'$'}ROOT"
+            find "${'$'}ROOT" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | sort | while IFS= read -r d; do
+                name="${'$'}(basename "${'$'}d")"
+                if [ -d "${'$'}d/.git" ]; then git=1; else git=0; fi
+                printf "DIR\t%s\t%s\t%s\n" "${'$'}name" "${'$'}d" "${'$'}git"
+            done
+        """.trimIndent()
+        val res = ssh.exec(script)
+        val map = res.stdout.lineSequence()
+            .filter { !it.startsWith("DIR\t") }
+            .mapNotNull { line ->
+                val idx = line.indexOf('=')
+                if (idx <= 0) null else line.substring(0, idx) to line.substring(idx + 1).trim()
+            }
+            .toMap()
+        val probe = HostProbe(
+            whoami = map["USER"].orEmpty(),
+            piVersion = map["PI"]?.takeIf { it.isNotBlank() },
+            hasTmux = false,
+            memory = null,
+            diskSummary = "",
+        )
+        return probe to parseProjectList(res.stdout)
+    }
+
     internal fun buildListSessionsCommand(limit: Int): String = """
         if [ -d "${'$'}HOME/.pi/agent/sessions" ]; then
             find "${'$'}HOME/.pi/agent/sessions" -type f -name '*.jsonl' -printf '%T@\t%p\n' 2>/dev/null \
             | sort -rn | head -n $limit | while IFS=${'$'}'\t' read -r ts p; do
                 [ -n "${'$'}p" ] || continue
-                hdr="${'$'}(head -n 1 "${'$'}p" 2>/dev/null | tr '\n\r\t' '   ' | cut -c1-400)"
-                info="${'$'}(grep -E '"type"[[:space:]]*:[[:space:]]*"session_info"' "${'$'}p" 2>/dev/null | tail -n 1 | tr '\n\r\t' '   ' | cut -c1-300)"
-                usr="${'$'}(grep -m 1 -E '"role"[[:space:]]*:[[:space:]]*"user"' "${'$'}p" 2>/dev/null | tr '\n\r\t' '   ' | cut -c1-400)"
-                printf "SESS\t%s\t%s\t%s\t%s\t%s\n" "${'$'}ts" "${'$'}p" "${'$'}hdr" "${'$'}info" "${'$'}usr"
+                awk -v ts="${'$'}ts" -v p="${'$'}p" '
+                    FNR==1 { hdr = substr(${'$'}0, 1, 400) }
+                    /"type"[[:space:]]*:[[:space:]]*"session_info"/ { info = substr(${'$'}0, 1, 300) }
+                    usr=="" && /"role"[[:space:]]*:[[:space:]]*"user"/ { usr = substr(${'$'}0, 1, 400) }
+                    END {
+                        gsub(/[\t\r\n]/, " ", hdr)
+                        gsub(/[\t\r\n]/, " ", info)
+                        gsub(/[\t\r\n]/, " ", usr)
+                        printf "SESS\t%s\t%s\t%s\t%s\t%s\n", ts, p, hdr, info, usr
+                    }
+                ' "${'$'}p" 2>/dev/null
             done
         fi
     """.trimIndent()
 
-    suspend fun listRecentSessions(ssh: SshConnection, limit: Int = 80): List<RemoteSessionFile> {
-        val res = ssh.exec(buildListSessionsCommand(limit), timeoutMs = 25_000L)
+    suspend fun listRecentSessions(ssh: SshConnection, limit: Int = 40): List<RemoteSessionFile> {
+        val res = ssh.exec(buildListSessionsCommand(limit), timeoutMs = 20_000L)
         return parseRecentSessions(res.stdout)
     }
 

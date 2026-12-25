@@ -1,6 +1,7 @@
 package dev.pipocket.app.ui
 
 import android.app.Application
+import android.os.SystemClock
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import dev.pipocket.app.data.CustomProviderEntry
@@ -23,14 +24,19 @@ import dev.pipocket.ssh.ProjectDir
 import dev.pipocket.ssh.RemoteSessionFile
 import dev.pipocket.ssh.ServerOps
 import dev.pipocket.ssh.SshCredentials
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import java.util.UUID
 
 enum class AppScreen {
@@ -45,7 +51,8 @@ data class HostKeyPrompt(
 )
 
 data class AppUiState(
-    val screen: AppScreen = AppScreen.HOST_SETUP,
+    val isBooting: Boolean = true,
+    val screen: AppScreen = AppScreen.CHAT,
     val savedProfile: HostProfile? = null,
     val savedKeyPresent: Boolean = false,
     val isConnecting: Boolean = false,
@@ -103,22 +110,34 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private var rpc: PiRpcClient? = null
     private var rpcCollectorJob: Job? = null
+    private var openProjectJob: Job? = null
+    private var openProjectSeq: Long = 0L
     private var savedCreds: SshCredentials? = null
+    private var lastWorkspaceRefreshMs: Long = 0L
 
     init {
-        val loaded = repo.loadHost()
-        val lastProj = repo.loadLastProject()
-        if (loaded != null) {
-            savedCreds = loaded.second
-            _state.update {
-                it.copy(
-                    savedProfile = loaded.first,
-                    savedKeyPresent = true,
-                    activeProject = lastProj,
-                    screen = AppScreen.CHAT,
-                )
+        // Decrypt Keystore credentials off the main thread so frame 1 renders immediately.
+        viewModelScope.launch {
+            val (loaded, lastProj) = withContext(Dispatchers.IO) {
+                repo.loadHost() to repo.loadLastProject()
             }
-            connect(loaded.first, loaded.second, preferProject = lastProj)
+            if (loaded != null) {
+                savedCreds = loaded.second
+                _state.update {
+                    it.copy(
+                        isBooting = false,
+                        savedProfile = loaded.first,
+                        savedKeyPresent = true,
+                        activeProject = lastProj,
+                        screen = AppScreen.CHAT,
+                    )
+                }
+                connect(loaded.first, loaded.second, preferProject = lastProj)
+            } else {
+                _state.update {
+                    it.copy(isBooting = false, screen = AppScreen.HOST_SETUP)
+                }
+            }
         }
     }
 
@@ -176,13 +195,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             hasPassphrase = !effectivePass.isNullOrEmpty(),
         )
         val creds = SshCredentials(effectiveKey, effectivePass)
-        runCatching { repo.saveHost(profile, creds) }.onFailure { err ->
-            _state.update { it.copy(errorBanner = "保存密钥失败: ${err.message}") }
-            return
+        viewModelScope.launch {
+            runCatching {
+                withContext(Dispatchers.IO) { repo.saveHost(profile, creds) }
+            }.onFailure { err ->
+                _state.update { it.copy(errorBanner = "保存密钥失败: ${err.message}") }
+                return@launch
+            }
+            savedCreds = creds
+            _state.update { it.copy(savedProfile = profile, savedKeyPresent = true, screen = AppScreen.CHAT) }
+            connect(profile, creds, preferProject = _state.value.activeProject ?: repo.loadLastProject())
         }
-        savedCreds = creds
-        _state.update { it.copy(savedProfile = profile, savedKeyPresent = true, screen = AppScreen.CHAT) }
-        connect(profile, creds, preferProject = _state.value.activeProject ?: repo.loadLastProject())
     }
 
     fun quickConnectSaved() {
@@ -198,38 +221,48 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 it.copy(isConnecting = true, errorBanner = null, infoBanner = null)
             }
             try {
+                cancelOpenProject()
                 closeRpc()
                 val connection = sessionManager.connect(profile, creds)
-                val probe = ServerOps.probe(connection)
-                val projects = ServerOps.listProjects(connection, profile.workspaceRoot)
-                val sessions = runCatching { ServerOps.listRecentSessions(connection) }.getOrDefault(emptyList())
+                _state.update { it.copy(isConnecting = false, isConnected = true) }
 
-                val chosen = preferProject?.let { pref ->
-                    projects.firstOrNull { it.fullPath == pref.fullPath }
-                } ?: projects.firstOrNull()
-
-                _state.update {
-                    it.copy(
-                        isConnecting = false,
-                        isConnected = true,
-                        probe = probe,
-                        projects = projects,
-                        recentSessions = sessions,
-                        activeProject = chosen,
-                        infoBanner = if (probe.piVersion == null) "未在默认 PATH 中检测到 pi" else null,
-                    )
+                // Start RPC immediately for the cached project while loading workspace metadata in parallel.
+                if (preferProject != null) {
+                    openProject(preferProject, continueLast = true)
                 }
 
-                // Check provider health silently so drawer/model picker can surface missing $ENV_VAR right away.
+                val summary = runCatching {
+                    ServerOps.fetchWorkspaceSummary(connection, profile.workspaceRoot)
+                }.getOrNull()
+
+                if (summary != null) {
+                    val (probe, projects) = summary
+                    lastWorkspaceRefreshMs = SystemClock.elapsedRealtime()
+                    val targetStillExists = preferProject != null && projects.any { it.fullPath == preferProject.fullPath }
+                    _state.update {
+                        it.copy(
+                            probe = probe,
+                            projects = projects,
+                            infoBanner = if (probe.piVersion == null) "未在默认 PATH 中检测到 pi" else it.infoBanner,
+                        )
+                    }
+                    if (!targetStillExists && projects.isNotEmpty()) {
+                        openProject(projects.first(), continueLast = true)
+                    } else if (!targetStillExists && preferProject != null) {
+                        repo.clearLastProject()
+                        cancelOpenProject()
+                        closeRpc()
+                        _state.update { it.copy(activeProject = null, activeSessionFile = null, rpcConnected = false) }
+                    }
+                }
+
+                // Lazily fetch session history and provider health without delaying chat readiness.
                 viewModelScope.launch {
-                    runCatching { ProviderRepository.loadSnapshot(connection) }
-                        .onSuccess { applyProviderSnapshot(it) }
-                }
-
-                if (chosen != null) {
-                    openProject(chosen, continueLast = true)
+                    runCatching { ServerOps.listRecentSessions(connection, limit = 40) }
+                        .onSuccess { sessions -> _state.update { it.copy(recentSessions = sessions) } }
                 }
             } catch (t: Throwable) {
+                if (t is CancellationException) throw t
                 _state.update {
                     it.copy(
                         isConnecting = false,
@@ -245,21 +278,37 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private suspend fun ensureConnected() =
         sessionManager.ensureConnected(_state.value.savedProfile, savedCreds)
 
+    fun refreshWorkspaceIfStale() {
+        val elapsed = SystemClock.elapsedRealtime() - lastWorkspaceRefreshMs
+        if (elapsed < 15_000L && _state.value.projects.isNotEmpty()) return
+        refreshWorkspace()
+    }
+
     fun refreshWorkspace() {
         val profile = _state.value.savedProfile ?: return
+        if (_state.value.isRefreshing) return
         viewModelScope.launch {
             _state.update { it.copy(isRefreshing = true) }
             runCatching {
                 val connection = ensureConnected()
-                val projects = ServerOps.listProjects(connection, profile.workspaceRoot)
-                val sessions = ServerOps.listRecentSessions(connection)
-                val probe = runCatching { ServerOps.probe(connection) }.getOrNull()
+                coroutineScope {
+                    val summaryDef = async { ServerOps.fetchWorkspaceSummary(connection, profile.workspaceRoot) }
+                    val sessionsDef = async {
+                        runCatching { ServerOps.listRecentSessions(connection, limit = 40) }
+                            .getOrDefault(_state.value.recentSessions)
+                    }
+                    val (probe, projects) = summaryDef.await()
+                    val sessions = sessionsDef.await()
+                    Triple(probe, projects, sessions)
+                }
+            }.onSuccess { (probe, projects, sessions) ->
+                lastWorkspaceRefreshMs = SystemClock.elapsedRealtime()
                 _state.update {
                     it.copy(
                         isRefreshing = false,
+                        probe = probe,
                         projects = projects,
                         recentSessions = sessions,
-                        probe = probe ?: it.probe,
                     )
                 }
             }.onFailure { err ->
@@ -286,13 +335,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val createdPath = res.stdout.trim().lines().lastOrNull().orEmpty()
                 val projects = ServerOps.listProjects(connection, profile.workspaceRoot)
                 val target = projects.firstOrNull { it.fullPath == createdPath || it.name == name.trim() }
-                val sessions = runCatching { ServerOps.listRecentSessions(connection) }
-                    .getOrDefault(_state.value.recentSessions)
+                lastWorkspaceRefreshMs = SystemClock.elapsedRealtime()
                 _state.update {
                     it.copy(
                         isRefreshing = false,
                         projects = projects,
-                        recentSessions = sessions,
                         infoBanner = "已创建项目: ${name.trim()}",
                     )
                 }
@@ -344,14 +391,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     if (proj != null) {
                         openProject(proj, continueLast = false)
                     } else {
+                        cancelOpenProject()
                         closeRpc()
                         _state.update {
-                            it.copy(activeSessionFile = null, transcript = TranscriptState(currentThinkingLevel = it.thinkingLevel))
+                            it.copy(
+                                activeSessionFile = null,
+                                transcript = TranscriptState(currentThinkingLevel = it.thinkingLevel),
+                            )
                         }
                     }
-                }
-                runCatching { ServerOps.listRecentSessions(connection) }.onSuccess { updated ->
-                    _state.update { it.copy(recentSessions = updated) }
                 }
             }.onFailure { err ->
                 _state.update { it.copy(errorBanner = "删除对话失败: ${err.message}") }
@@ -371,13 +419,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 val wasActive = _state.value.activeProject?.fullPath == project.fullPath
                 val projects = ServerOps.listProjects(connection, profile.workspaceRoot)
-                val sessions = runCatching { ServerOps.listRecentSessions(connection) }
-                    .getOrDefault(_state.value.recentSessions)
+                lastWorkspaceRefreshMs = SystemClock.elapsedRealtime()
                 _state.update {
                     it.copy(
                         isRefreshing = false,
                         projects = projects,
-                        recentSessions = sessions,
                         infoBanner = "已删除项目: ${project.name}",
                     )
                 }
@@ -387,6 +433,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         openProject(next, continueLast = true)
                     } else {
                         repo.clearLastProject()
+                        cancelOpenProject()
                         closeRpc()
                         _state.update {
                             it.copy(
@@ -399,6 +446,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         }
                     }
                 }
+                runCatching { ServerOps.listRecentSessions(connection, limit = 40) }.onSuccess { updated ->
+                    _state.update { it.copy(recentSessions = updated) }
+                }
             }.onFailure { err ->
                 _state.update {
                     it.copy(
@@ -410,26 +460,35 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun cancelOpenProject() {
+        openProjectSeq++
+        openProjectJob?.cancel()
+        openProjectJob = null
+    }
+
     fun openProject(
         project: ProjectDir,
         continueLast: Boolean = true,
         resumeSessionPath: String? = null,
     ) {
         repo.saveLastProject(project)
-        viewModelScope.launch {
-            closeRpc()
-            _state.update {
-                it.copy(
-                    activeProject = project,
-                    activeSessionFile = resumeSessionPath,
-                    screen = AppScreen.CHAT,
-                    isStartingRpc = true,
-                    rpcConnected = false,
-                    transcript = TranscriptState(),
-                    sessionStats = null,
-                    errorBanner = null,
-                )
-            }
+        val seq = ++openProjectSeq
+        openProjectJob?.cancel()
+        closeRpc()
+        _state.update {
+            it.copy(
+                activeProject = project,
+                activeSessionFile = resumeSessionPath,
+                screen = AppScreen.CHAT,
+                isStartingRpc = true,
+                rpcConnected = false,
+                transcript = TranscriptState(),
+                sessionStats = null,
+                errorBanner = null,
+            )
+        }
+        openProjectJob = viewModelScope.launch {
+            var openedClient: PiRpcClient? = null
             try {
                 val connection = ensureConnected()
                 val client = connection.openPiRpc(
@@ -437,19 +496,33 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     resumeSessionPath = resumeSessionPath,
                     continueLast = continueLast,
                 )
+                if (seq != openProjectSeq) {
+                    client.close()
+                    return@launch
+                }
+                openedClient = client
                 rpc = client
                 attachRpcCollectors(client)
 
+                // Fetch state first, then fan out independent RPC queries concurrently.
                 val st = client.getState()
-                val models = runCatching { client.getAvailableModels() }.getOrDefault(emptyList())
-                val levels = runCatching { client.getAvailableThinkingLevels() }.getOrDefault(listOf("off"))
-                val history = if (st.messageCount > 0) {
-                    runCatching { TranscriptReducer.fromHistoryMessages(client.getMessages()) }
-                        .getOrDefault(emptyList())
-                } else {
-                    emptyList()
+                if (seq != openProjectSeq) return@launch
+
+                val (models, levels, history, stats) = coroutineScope {
+                    val modelsDef = async { runCatching { client.getAvailableModels() }.getOrDefault(emptyList()) }
+                    val levelsDef = async { runCatching { client.getAvailableThinkingLevels() }.getOrDefault(listOf("off")) }
+                    val historyDef = async {
+                        if (st.messageCount > 0) {
+                            runCatching { TranscriptReducer.fromHistoryMessages(client.getMessages()) }
+                                .getOrDefault(emptyList())
+                        } else {
+                            emptyList()
+                        }
+                    }
+                    val statsDef = async { runCatching { client.getSessionStats() }.getOrNull() }
+                    Quad(modelsDef.await(), levelsDef.await(), historyDef.await(), statsDef.await())
                 }
-                val stats = runCatching { client.getSessionStats() }.getOrNull()
+                if (seq != openProjectSeq) return@launch
 
                 _state.update {
                     it.copy(
@@ -471,10 +544,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
                 if (models.isEmpty()) {
-                    runCatching { ProviderRepository.loadSnapshot(connection) }
-                        .onSuccess { applyProviderSnapshot(it) }
+                    viewModelScope.launch {
+                        runCatching { ProviderRepository.loadSnapshot(connection) }
+                            .onSuccess { applyProviderSnapshot(it) }
+                    }
                 }
             } catch (t: Throwable) {
+                if (t is CancellationException) throw t
+                // Ignore stale closes caused by switching projects/sessions while an older boot was in flight.
+                if (seq != openProjectSeq || (openedClient != null && rpc !== openedClient)) return@launch
                 _state.update {
                     it.copy(
                         isStartingRpc = false,
@@ -754,18 +832,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             runCatching {
                 val cancelled = client.newSession()
                 if (!cancelled) {
+                    val newSessionFile = runCatching { client.getState().sessionFile }.getOrNull()
                     _state.update {
                         it.copy(
+                            activeSessionFile = newSessionFile,
                             transcript = TranscriptState(currentThinkingLevel = it.thinkingLevel),
                             sessionStats = null,
                             infoBanner = "已开启新会话",
                         )
                     }
-                    // Refresh drawer history silently
-                    runCatching {
-                        val sessions = ServerOps.listRecentSessions(ensureConnected())
-                        _state.update { it.copy(recentSessions = sessions) }
-                    }
+                    lastWorkspaceRefreshMs = 0L
                 }
             }.onFailure { err ->
                 _state.update { it.copy(errorBanner = "新建会话失败: ${err.message}") }
@@ -861,13 +937,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
             }
-            runCatching { ServerOps.listRecentSessions(ensureConnected()) }.onSuccess { sessions ->
-                _state.update { it.copy(recentSessions = sessions) }
-            }
+            lastWorkspaceRefreshMs = 0L
         }
     }
 
     fun disconnect() {
+        cancelOpenProject()
         closeRpc()
         sessionManager.close()
         _state.update {
@@ -891,8 +966,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     override fun onCleared() {
+        cancelOpenProject()
         closeRpc()
         sessionManager.close()
         super.onCleared()
     }
 }
+
+private data class Quad<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)

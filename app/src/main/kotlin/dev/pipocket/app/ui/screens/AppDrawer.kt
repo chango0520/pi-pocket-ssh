@@ -8,9 +8,11 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -43,7 +45,6 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -60,6 +61,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -72,6 +75,7 @@ import dev.pipocket.app.ui.theme.AppRadius
 import dev.pipocket.app.ui.theme.AppSpace
 import dev.pipocket.app.ui.theme.EmeraldAccent
 import dev.pipocket.app.ui.theme.RoseError
+import dev.pipocket.app.ui.theme.RoseSoft
 import dev.pipocket.app.ui.theme.SlateBg
 import dev.pipocket.app.ui.theme.SlateBorder
 import dev.pipocket.app.ui.theme.SlateSurface
@@ -86,6 +90,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun AppDrawerContent(
     state: AppUiState,
@@ -99,13 +104,15 @@ fun AppDrawerContent(
     onOpenProviders: () -> Unit,
     onOpenHostSettings: () -> Unit,
 ) {
+    val haptics = LocalHapticFeedback.current
     var showCreateDialog by remember { mutableStateOf(false) }
     var newProjectName by remember { mutableStateOf("") }
     var expandedProjectPath by remember { mutableStateOf(state.activeProject?.fullPath) }
-    var pendingDeleteProject by remember { mutableStateOf<ProjectDir?>(null) }
-    var pendingDeleteSession by remember { mutableStateOf<RemoteSessionFile?>(null) }
+    var menuProject by remember { mutableStateOf<ProjectDir?>(null) }
+    var menuSession by remember { mutableStateOf<Pair<ProjectDir?, RemoteSessionFile>?>(null) }
+    var confirmDeleteProject by remember { mutableStateOf<ProjectDir?>(null) }
+    var confirmDeleteSession by remember { mutableStateOf<RemoteSessionFile?>(null) }
 
-    // Keep active project expanded when switching projects.
     LaunchedEffect(state.activeProject?.fullPath) {
         if (expandedProjectPath == null && state.activeProject != null) {
             expandedProjectPath = state.activeProject.fullPath
@@ -127,7 +134,7 @@ fun AppDrawerContent(
     ModalDrawerSheet(
         drawerContainerColor = SlateSurface,
         drawerShape = RoundedCornerShape(topEnd = AppRadius.xl, bottomEnd = AppRadius.xl),
-        modifier = Modifier.width(308.dp),
+        modifier = Modifier.width(304.dp),
     ) {
         Column(
             modifier = Modifier
@@ -230,7 +237,7 @@ fun AppDrawerContent(
 
             Spacer(Modifier.height(AppSpace.lg))
 
-            // Expandable projects with inline sessions
+            // Expandable projects & inline sessions (clean rows, long-press for actions)
             LazyColumn(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -296,12 +303,18 @@ fun AppDrawerContent(
                                             else -> Color.Transparent
                                         },
                                     )
-                                    .clickable {
-                                        expandedProjectPath = if (isExpanded) null else project.fullPath
-                                    }
-                                    .padding(start = 6.dp, end = 2.dp, top = 6.dp, bottom = 6.dp),
+                                    .combinedClickable(
+                                        onClick = {
+                                            expandedProjectPath = if (isExpanded) null else project.fullPath
+                                        },
+                                        onLongClick = {
+                                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            menuProject = project
+                                        },
+                                    )
+                                    .padding(horizontal = 8.dp, vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.ChevronRight,
@@ -315,9 +328,9 @@ fun AppDrawerContent(
                                     imageVector = if (isExpanded || isActiveProj) Icons.Rounded.FolderOpen else Icons.Rounded.Folder,
                                     contentDescription = null,
                                     tint = if (isActiveProj) EmeraldAccent else TextSecondary,
-                                    modifier = Modifier.size(17.dp),
+                                    modifier = Modifier.size(18.dp),
                                 )
-                                Spacer(Modifier.width(4.dp))
+                                Spacer(Modifier.width(2.dp))
                                 Text(
                                     text = project.name,
                                     fontSize = 14.sp,
@@ -330,21 +343,9 @@ fun AppDrawerContent(
                                 if (sessions.isNotEmpty()) {
                                     Text(
                                         text = "${sessions.size}",
-                                        fontSize = 10.sp,
+                                        fontSize = 11.sp,
                                         fontFamily = FontFamily.Monospace,
                                         color = if (isActiveProj) EmeraldAccent else TextMuted,
-                                        modifier = Modifier.padding(horizontal = 4.dp),
-                                    )
-                                }
-                                IconButton(
-                                    onClick = { pendingDeleteProject = project },
-                                    modifier = Modifier.size(28.dp),
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.DeleteOutline,
-                                        contentDescription = "删除项目",
-                                        tint = TextMuted,
-                                        modifier = Modifier.size(15.dp),
                                     )
                                 }
                             }
@@ -360,13 +361,12 @@ fun AppDrawerContent(
                                         .padding(start = 24.dp, top = 3.dp, bottom = 6.dp),
                                     verticalArrangement = Arrangement.spacedBy(2.dp),
                                 ) {
-                                    // New conversation row inside this project
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .clip(RoundedCornerShape(AppRadius.sm))
                                             .clickable { onNewChatInProject(project) }
-                                            .padding(horizontal = 8.dp, vertical = 7.dp),
+                                            .padding(horizontal = 10.dp, vertical = 8.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     ) {
@@ -389,16 +389,18 @@ fun AppDrawerContent(
                                             text = "暂无历史对话",
                                             fontSize = 11.sp,
                                             color = TextMuted,
-                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
                                         )
                                     } else {
                                         sessions.forEach { sess ->
-                                            val isCurrentSess = state.activeSessionFile == sess.path
                                             SessionRow(
                                                 session = sess,
-                                                isActive = isCurrentSess,
+                                                isActive = state.activeSessionFile == sess.path,
                                                 onClick = { onSelectSession(project, sess) },
-                                                onDelete = { pendingDeleteSession = sess },
+                                                onLongClick = {
+                                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                    menuSession = project to sess
+                                                },
                                             )
                                         }
                                     }
@@ -415,7 +417,7 @@ fun AppDrawerContent(
                             fontSize = 11.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = TextMuted,
-                            modifier = Modifier.padding(top = AppSpace.md, bottom = 2.dp, start = 6.dp),
+                            modifier = Modifier.padding(top = AppSpace.md, bottom = 2.dp, start = 8.dp),
                         )
                     }
                     items(orphanSessions.take(8), key = { it.path }) { sess ->
@@ -424,9 +426,21 @@ fun AppDrawerContent(
                             isActive = state.activeSessionFile == sess.path,
                             showProjectPrefix = true,
                             onClick = { onSelectOrphanSession(sess) },
-                            onDelete = { pendingDeleteSession = sess },
+                            onLongClick = {
+                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                menuSession = null to sess
+                            },
                         )
                     }
+                }
+
+                item(key = "hint-longpress") {
+                    Text(
+                        text = "长按项目或对话可管理 / 删除",
+                        fontSize = 10.sp,
+                        color = TextMuted.copy(alpha = 0.75f),
+                        modifier = Modifier.padding(top = 12.dp, start = 8.dp, bottom = 4.dp),
+                    )
                 }
             }
 
@@ -444,6 +458,104 @@ fun AppDrawerContent(
                 onClick = onOpenHostSettings,
             )
         }
+    }
+
+    // Long-press action dialog: Project
+    menuProject?.let { proj ->
+        AlertDialog(
+            onDismissRequest = { menuProject = null },
+            containerColor = SlateSurface,
+            shape = RoundedCornerShape(AppRadius.xl),
+            title = {
+                Text(
+                    text = proj.name,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = TextPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ActionDialogRow(
+                        icon = Icons.Rounded.Add,
+                        label = "在此项目新建对话",
+                        tint = EmeraldAccent,
+                        bg = AccentSoft,
+                        onClick = {
+                            menuProject = null
+                            onNewChatInProject(proj)
+                        },
+                    )
+                    ActionDialogRow(
+                        icon = Icons.Rounded.DeleteOutline,
+                        label = "删除项目",
+                        tint = RoseError,
+                        bg = RoseSoft,
+                        onClick = {
+                            menuProject = null
+                            confirmDeleteProject = proj
+                        },
+                    )
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { menuProject = null }) {
+                    Text("取消", color = TextSecondary)
+                }
+            },
+        )
+    }
+
+    // Long-press action dialog: Session
+    menuSession?.let { (proj, sess) ->
+        AlertDialog(
+            onDismissRequest = { menuSession = null },
+            containerColor = SlateSurface,
+            shape = RoundedCornerShape(AppRadius.xl),
+            title = {
+                Text(
+                    text = sess.title.ifBlank { sess.name },
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = TextPrimary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ActionDialogRow(
+                        icon = Icons.Rounded.ChatBubbleOutline,
+                        label = "打开此对话",
+                        tint = EmeraldAccent,
+                        bg = AccentSoft,
+                        onClick = {
+                            menuSession = null
+                            if (proj != null) onSelectSession(proj, sess) else onSelectOrphanSession(sess)
+                        },
+                    )
+                    ActionDialogRow(
+                        icon = Icons.Rounded.DeleteOutline,
+                        label = "删除对话",
+                        tint = RoseError,
+                        bg = RoseSoft,
+                        onClick = {
+                            menuSession = null
+                            confirmDeleteSession = sess
+                        },
+                    )
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { menuSession = null }) {
+                    Text("取消", color = TextSecondary)
+                }
+            },
+        )
     }
 
     // Create project dialog
@@ -504,13 +616,13 @@ fun AppDrawerContent(
         )
     }
 
-    // Delete project confirmation
-    pendingDeleteProject?.let { proj ->
+    // Confirm delete project
+    confirmDeleteProject?.let { proj ->
         AlertDialog(
-            onDismissRequest = { pendingDeleteProject = null },
+            onDismissRequest = { confirmDeleteProject = null },
             containerColor = SlateSurface,
             shape = RoundedCornerShape(AppRadius.xl),
-            title = { Text("删除项目？", fontWeight = FontWeight.Bold, color = TextPrimary) },
+            title = { Text("确认删除项目？", fontWeight = FontWeight.Bold, color = TextPrimary) },
             text = {
                 Text(
                     text = "将删除服务器目录 ${proj.fullPath} 及其中的所有文件，无法恢复。",
@@ -523,32 +635,30 @@ fun AppDrawerContent(
                 Button(
                     onClick = {
                         onDeleteProject(proj)
-                        pendingDeleteProject = null
+                        confirmDeleteProject = null
                     },
                     shape = CircleShape,
                     colors = ButtonDefaults.buttonColors(
                         containerColor = RoseError,
                         contentColor = Color(0xFF2A090F),
                     ),
-                ) {
-                    Text("删除", fontWeight = FontWeight.SemiBold)
-                }
+                ) { Text("删除", fontWeight = FontWeight.SemiBold) }
             },
             dismissButton = {
-                TextButton(onClick = { pendingDeleteProject = null }) {
+                TextButton(onClick = { confirmDeleteProject = null }) {
                     Text("取消", color = TextSecondary)
                 }
             },
         )
     }
 
-    // Delete session confirmation
-    pendingDeleteSession?.let { sess ->
+    // Confirm delete session
+    confirmDeleteSession?.let { sess ->
         AlertDialog(
-            onDismissRequest = { pendingDeleteSession = null },
+            onDismissRequest = { confirmDeleteSession = null },
             containerColor = SlateSurface,
             shape = RoundedCornerShape(AppRadius.xl),
-            title = { Text("删除对话？", fontWeight = FontWeight.Bold, color = TextPrimary) },
+            title = { Text("确认删除对话？", fontWeight = FontWeight.Bold, color = TextPrimary) },
             text = {
                 Text(
                     text = "将删除「${sess.title.ifBlank { sess.name }}」对应的会话记录文件，无法恢复。",
@@ -561,19 +671,17 @@ fun AppDrawerContent(
                 Button(
                     onClick = {
                         onDeleteSession(sess)
-                        pendingDeleteSession = null
+                        confirmDeleteSession = null
                     },
                     shape = CircleShape,
                     colors = ButtonDefaults.buttonColors(
                         containerColor = RoseError,
                         contentColor = Color(0xFF2A090F),
                     ),
-                ) {
-                    Text("删除", fontWeight = FontWeight.SemiBold)
-                }
+                ) { Text("删除", fontWeight = FontWeight.SemiBold) }
             },
             dismissButton = {
-                TextButton(onClick = { pendingDeleteSession = null }) {
+                TextButton(onClick = { confirmDeleteSession = null }) {
                     Text("取消", color = TextSecondary)
                 }
             },
@@ -582,12 +690,36 @@ fun AppDrawerContent(
 }
 
 @Composable
+private fun ActionDialogRow(
+    icon: ImageVector,
+    label: String,
+    tint: Color,
+    bg: Color,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(AppRadius.md))
+            .background(bg)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(18.dp))
+        Text(label, fontSize = 14.sp, fontWeight = FontWeight.Medium, color = tint)
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
 private fun SessionRow(
     session: RemoteSessionFile,
     isActive: Boolean,
     showProjectPrefix: Boolean = false,
     onClick: () -> Unit,
-    onDelete: () -> Unit,
+    onLongClick: () -> Unit,
 ) {
     val timeLabel = remember(session.modifiedEpochSec) { formatSessionTime(session.modifiedEpochSec) }
     val displayTitle = remember(session.title, session.projectHint, showProjectPrefix, timeLabel) {
@@ -600,8 +732,8 @@ private fun SessionRow(
             .fillMaxWidth()
             .clip(RoundedCornerShape(AppRadius.sm))
             .background(if (isActive) SlateSurfaceHigh else Color.Transparent)
-            .clickable(onClick = onClick)
-            .padding(start = 8.dp, end = 2.dp, top = 5.dp, bottom = 5.dp),
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
+            .padding(horizontal = 10.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -629,17 +761,6 @@ private fun SessionRow(
                     maxLines = 1,
                 )
             }
-        }
-        IconButton(
-            onClick = onDelete,
-            modifier = Modifier.size(26.dp),
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.DeleteOutline,
-                contentDescription = "删除对话",
-                tint = TextMuted,
-                modifier = Modifier.size(14.dp),
-            )
         }
     }
 }

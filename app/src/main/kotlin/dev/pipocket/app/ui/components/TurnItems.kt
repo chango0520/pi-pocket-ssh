@@ -108,9 +108,30 @@ fun buildDisplayItems(entries: List<ChatEntry>, isAgentRunning: Boolean): List<D
         pendingReply = null
     }
 
+    // Single reverse pass to avoid O(n^2) subList allocations during streaming.
+    val n = entries.size
+    val isLastTurnFlags = BooleanArray(n)
+    val hasMoreInTurnFlags = BooleanArray(n)
+    var seenUserAfter = false
+    var seenToolOrAssistantBeforeUser = false
+    for (i in n - 1 downTo 0) {
+        isLastTurnFlags[i] = !seenUserAfter
+        hasMoreInTurnFlags[i] = seenToolOrAssistantBeforeUser
+        when (entries[i]) {
+            is ChatEntry.UserMessage -> {
+                seenUserAfter = true
+                seenToolOrAssistantBeforeUser = false
+            }
+            is ChatEntry.ToolExecution, is ChatEntry.AssistantMessage -> {
+                seenToolOrAssistantBeforeUser = true
+            }
+            else -> {}
+        }
+    }
+
     for (i in entries.indices) {
         val entry = entries[i]
-        val isLastTurn = entries.subList(i, entries.size).none { it is ChatEntry.UserMessage }
+        val isLastTurn = isLastTurnFlags[i]
         when (entry) {
             is ChatEntry.UserMessage -> {
                 flushProcess(isActive = false)
@@ -138,7 +159,6 @@ fun buildDisplayItems(entries: List<ChatEntry>, isAgentRunning: Boolean): List<D
                     .map { it.text.trim() }
                     .filter { it.isNotEmpty() }
                 if (thinkTexts.isNotEmpty()) {
-                    // Flush earlier narration before attaching new thinking in the same process block.
                     pendingReply?.let { prev ->
                         if (prev.text.isNotBlank()) {
                             processSteps.add(ProcessStep.Narration("narr-${prev.id}", prev.text))
@@ -155,11 +175,7 @@ fun buildDisplayItems(entries: List<ChatEntry>, isAgentRunning: Boolean): List<D
                     .trim()
                 val hasContent = prose.isNotEmpty() || entry.errorMessage != null || entry.isStreaming
                 if (hasContent) {
-                    val nextBeforeUser = entries.subList(i + 1, entries.size)
-                        .takeWhile { it !is ChatEntry.UserMessage }
-                    val hasMoreInTurn = nextBeforeUser.any {
-                        it is ChatEntry.ToolExecution || it is ChatEntry.AssistantMessage
-                    }
+                    val hasMoreInTurn = hasMoreInTurnFlags[i]
                     if (hasMoreInTurn && entry.errorMessage == null && !entry.isStreaming && prose.isNotEmpty()) {
                         processSteps.add(ProcessStep.Narration("narr-${entry.id}", prose))
                     } else {

@@ -3,11 +3,14 @@ package dev.pipocket.app.ui.screens
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -31,9 +34,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AddComment
+import androidx.compose.material.icons.rounded.ArrowDownward
+import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Compress
 import androidx.compose.material.icons.rounded.Hub
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
@@ -56,18 +60,25 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -75,9 +86,13 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import dev.pipocket.app.ui.AppUiState
 import dev.pipocket.app.ui.components.DisplayTurnItem
 import dev.pipocket.app.ui.components.MarkdownText
+import dev.pipocket.app.ui.components.ProcessStep
 import dev.pipocket.app.ui.components.TurnProcessSection
 import dev.pipocket.app.ui.components.buildDisplayItems
 import dev.pipocket.app.ui.components.currentActivityLabel
@@ -98,6 +113,7 @@ import dev.pipocket.app.ui.theme.TextSecondary
 import dev.pipocket.rpc.ChatEntry
 import dev.pipocket.rpc.ModelInfo
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -124,6 +140,22 @@ fun ChatScreen(
     var showPlusMenu by remember { mutableStateOf(false) }
     var modelSearch by remember { mutableStateOf("") }
     val listState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    // Clear composer focus when app moves to background so returning never pops up the keyboard.
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) {
+                focusManager.clearFocus(force = true)
+                keyboardController?.hide()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     val entries = state.transcript.entries
     val isRunning = state.transcript.isAgentRunning
@@ -133,12 +165,62 @@ fun ChatScreen(
         currentActivityLabel(entries, isRunning, isCompacting)
     }
 
-    // Only auto-scroll if user is already near the bottom so reading earlier outputs isn't interrupted.
-    LaunchedEffect(displayItems.size, entries.lastOrNull()) {
-        if (displayItems.isNotEmpty()) {
-            val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: displayItems.lastIndex
-            if (lastVisible >= displayItems.lastIndex - 3) {
-                listState.animateScrollToItem(displayItems.lastIndex)
+    var followTail by remember { mutableStateOf(true) }
+    val isAtBottom by remember {
+        derivedStateOf {
+            val info = listState.layoutInfo
+            if (info.totalItemsCount == 0) return@derivedStateOf true
+            val last = info.visibleItemsInfo.lastOrNull() ?: return@derivedStateOf true
+            last.index >= info.totalItemsCount - 1 &&
+                last.offset + last.size + info.afterContentPadding <= info.viewportEndOffset + 80
+        }
+    }
+
+    // Track user scrolling: pause tail-follow when scrolled up, resume when back at the bottom.
+    LaunchedEffect(listState.isScrollInProgress, isAtBottom) {
+        if (listState.isScrollInProgress && !isAtBottom) {
+            followTail = false
+        } else if (!listState.isScrollInProgress && isAtBottom) {
+            followTail = true
+        }
+    }
+
+    val tailKey = remember(displayItems) {
+        val last = displayItems.lastOrNull()
+        val measure = when (last) {
+            is DisplayTurnItem.Reply -> last.text.length + (if (last.errorMessage != null) 1 else 0)
+            is DisplayTurnItem.Process -> last.steps.sumOf { step ->
+                when (step) {
+                    is ProcessStep.Tool -> step.execution.output.length + step.execution.status.ordinal
+                    is ProcessStep.Thinking -> step.text.length
+                    is ProcessStep.Narration -> step.text.length
+                }
+            }
+            else -> displayItems.size
+        }
+        (last?.id ?: "") to measure
+    }
+
+    // Scroll by exact bottom delta so tall streaming replies never snap back up to their top edge.
+    LaunchedEffect(displayItems.size, tailKey, followTail) {
+        if (!followTail || listState.isScrollInProgress || displayItems.isEmpty()) return@LaunchedEffect
+        withFrameNanos { }
+        if (!followTail || listState.isScrollInProgress) return@LaunchedEffect
+        val info = listState.layoutInfo
+        val lastIndex = info.totalItemsCount - 1
+        if (lastIndex < 0) return@LaunchedEffect
+        val lastVisible = info.visibleItemsInfo.lastOrNull()
+        if (lastVisible == null || lastVisible.index < lastIndex) {
+            listState.scrollToItem(lastIndex)
+            withFrameNanos { }
+        }
+        if (!followTail || listState.isScrollInProgress) return@LaunchedEffect
+        val updated = listState.layoutInfo
+        val target = updated.visibleItemsInfo.lastOrNull { it.index == lastIndex }
+        if (target != null) {
+            val delta = (target.offset + target.size + updated.afterContentPadding) - updated.viewportEndOffset
+            if (delta > 0) {
+                listState.scrollBy(delta.toFloat())
             }
         }
     }
@@ -291,7 +373,6 @@ fun ChatScreen(
             }
         }
 
-        // Retry notice banner from RPC auto-retry
         state.transcript.retryStatus?.let { retry ->
             Text(
                 text = retry,
@@ -457,7 +538,11 @@ fun ChatScreen(
                         ),
                         modifier = Modifier.fillMaxSize(),
                     ) {
-                        itemsIndexed(displayItems, key = { _, item -> item.id }) { idx, item ->
+                        itemsIndexed(
+                            items = displayItems,
+                            key = { _, item -> item.id },
+                            contentType = { _, item -> item::class },
+                        ) { idx, item ->
                             val topGap = when {
                                 idx == 0 -> 0.dp
                                 item.startsNewTurn -> AppSpace.betweenTurns
@@ -473,6 +558,49 @@ fun ChatScreen(
                             }
                         }
                     }
+                }
+            }
+
+            // Floating jump-to-bottom button when scrolled up during streaming or reading history
+            androidx.compose.animation.AnimatedVisibility(
+                visible = displayItems.isNotEmpty() && !isAtBottom,
+                enter = fadeIn() + scaleIn(initialScale = 0.85f),
+                exit = fadeOut() + scaleOut(targetScale = 0.85f),
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = 16.dp, bottom = 10.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .shadow(6.dp, CircleShape)
+                        .clip(CircleShape)
+                        .background(SlateSurfaceHigh)
+                        .border(1.dp, SlateBorder, CircleShape)
+                        .clickable {
+                            followTail = true
+                            scope.launch {
+                                val lastIndex = listState.layoutInfo.totalItemsCount - 1
+                                if (lastIndex >= 0) {
+                                    listState.scrollToItem(lastIndex)
+                                    withFrameNanos { }
+                                    val info = listState.layoutInfo
+                                    val target = info.visibleItemsInfo.lastOrNull { it.index == lastIndex }
+                                    if (target != null) {
+                                        val delta = (target.offset + target.size + info.afterContentPadding) - info.viewportEndOffset
+                                        if (delta > 0) listState.scrollBy(delta.toFloat())
+                                    }
+                                }
+                            }
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.ArrowDownward,
+                        contentDescription = "回到底部",
+                        tint = EmeraldAccent,
+                        modifier = Modifier.size(18.dp),
+                    )
                 }
             }
         }
@@ -615,6 +743,7 @@ fun ChatScreen(
                         } else {
                             val msg = input
                             input = ""
+                            followTail = true
                             onSendPrompt(msg, if (isRunning) "steer" else null)
                         }
                     },
@@ -668,7 +797,6 @@ fun ChatScreen(
                     }
                 }
 
-                // Thinking levels
                 if (state.availableThinkingLevels.size > 1 || state.thinkingLevel != "off") {
                     Row(
                         modifier = Modifier.horizontalScroll(rememberScrollState()),

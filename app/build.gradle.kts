@@ -13,8 +13,8 @@ android {
         applicationId = "dev.pipocket.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 7
-        versionName = "0.3.0"
+        versionCode = 8
+        versionName = "0.4.0"
     }
 
     buildTypes {
@@ -23,7 +23,10 @@ android {
             isDebuggable = true
         }
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
+            // Fall back to debug signing when CI has no release keystore secrets so the shrunk APK stays directly installable.
+            signingConfig = signingConfigs.getByName("debug")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
@@ -50,6 +53,12 @@ android {
             excludes += setOf(
                 "/META-INF/{AL2.0,LGPL2.1}",
                 "META-INF/versions/*/OSGI-INF/MANIFEST.MF",
+                "META-INF/*.version",
+                "META-INF/INDEX.LIST",
+                "META-INF/DEPENDENCIES",
+                "DebugProbesKt.bin",
+                "kotlin-tooling-metadata.json",
+                "org/bouncycastle/pqc/**",
             )
         }
     }

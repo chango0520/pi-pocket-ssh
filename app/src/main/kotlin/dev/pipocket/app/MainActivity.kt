@@ -90,7 +90,7 @@ class MainActivity : ComponentActivity() {
                 val clipboard = LocalClipboardManager.current
                 val drawerState = rememberDrawerState(DrawerValue.Closed)
                 val scope = rememberCoroutineScope()
-                val drawerWidthPx = with(LocalDensity.current) { 308.dp.toPx() }
+                val drawerWidthPx = with(LocalDensity.current) { 304.dp.toPx() }
                 val bannerText = state.errorBanner ?: state.infoBanner
                 val isError = state.errorBanner != null
                 var expandedError by remember { mutableStateOf<String?>(null) }
@@ -109,7 +109,17 @@ class MainActivity : ComponentActivity() {
                         .background(SlateBg)
                         .safeDrawingPadding(),
                 ) {
-                    AnimatedContent(
+                    if (state.isBooting) {
+                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Text(
+                                text = "π",
+                                fontSize = 36.sp,
+                                fontWeight = FontWeight.Bold,
+                                fontFamily = FontFamily.Serif,
+                                color = EmeraldAccent,
+                            )
+                        }
+                    } else AnimatedContent(
                         targetState = state.screen,
                         transitionSpec = {
                             if (targetState == AppScreen.CHAT) {
@@ -197,7 +207,7 @@ class MainActivity : ComponentActivity() {
                                     ChatScreen(
                                         state = state,
                                         onOpenDrawer = {
-                                            viewModel.refreshWorkspace()
+                                            viewModel.refreshWorkspaceIfStale()
                                             scope.launch { drawerState.open() }
                                         },
                                         onOpenHostSettings = viewModel::openHostSettings,
