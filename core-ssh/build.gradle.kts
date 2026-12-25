@@ -17,6 +17,7 @@ kotlin {
 dependencies {
     api(libs.kotlinx.coroutines.core)
     api(libs.mwiede.jsch)
+    api(libs.bouncycastle.bcprov)
     implementation(project(":core-rpc"))
     testImplementation(libs.junit)
 }

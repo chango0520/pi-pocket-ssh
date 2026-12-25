@@ -7,6 +7,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -43,6 +44,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.pipocket.app.ui.AppUiState
@@ -208,10 +210,11 @@ fun HostSetupScreen(
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Row(
+                    modifier = Modifier.weight(1f),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
@@ -220,16 +223,21 @@ fun HostSetupScreen(
                         text = if (state.savedKeyPresent && privateKeyPem.isBlank()) {
                             "私钥已加密保存（留空保留）"
                         } else {
-                            "SSH 私钥 (OpenSSH / PEM / Ed25519)"
+                            "SSH 私钥 (OpenSSH / Ed25519)"
                         },
                         fontSize = 12.sp,
                         color = TextSecondary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
-                OutlinedButton(onClick = { filePicker.launch("*/*") }) {
+                OutlinedButton(
+                    onClick = { filePicker.launch("*/*") },
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                ) {
                     Icon(Icons.Rounded.UploadFile, null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.size(4.dp))
-                    Text("导入文件", fontSize = 12.sp)
+                    Text("导入文件", fontSize = 12.sp, maxLines = 1, softWrap = false)
                 }
             }
 

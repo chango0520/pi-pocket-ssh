@@ -8,6 +8,7 @@ lifecycle = "2.8.7"
 coroutines = "1.9.0"
 serializationJson = "1.7.3"
 jsch = "2.28.7"
+bcprov = "1.87"
 junit = "4.13.2"
 
 [libraries]
@@ -31,6 +32,7 @@ kotlinx-coroutines-test = { group = "org.jetbrains.kotlinx", name = "kotlinx-cor
 kotlinx-serialization-json = { group = "org.jetbrains.kotlinx", name = "kotlinx-serialization-json", version.ref = "serializationJson" }
 
 mwiede-jsch = { group = "com.github.mwiede", name = "jsch", version.ref = "jsch" }
+bouncycastle-bcprov = { group = "org.bouncycastle", name = "bcprov-jdk18on", version.ref = "bcprov" }
 junit = { group = "junit", name = "junit", version.ref = "junit" }
 
 [plugins]

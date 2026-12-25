@@ -71,7 +71,23 @@ class SshConnection(
                 override fun showMessage(message: String?) {}
             }
 
-            newSession.connect(timeoutMs)
+            try {
+                newSession.connect(timeoutMs)
+            } catch (e: com.jcraft.jsch.JSchException) {
+                val msg = e.message.orEmpty()
+                if (msg.contains("Auth fail", ignoreCase = true)) {
+                    val loadedAlgs = runCatching {
+                        jsch.identityRepository.identities
+                            .mapNotNull { (it as? com.jcraft.jsch.Identity)?.algName }
+                            .joinToString(",")
+                    }.getOrNull().orEmpty().ifBlank { "未知" }
+                    throw com.jcraft.jsch.JSchException(
+                        "$msg（已加载密钥: $loadedAlgs；请确认服务端 ~/.ssh/authorized_keys 包含对应公钥且权限为 700/600）",
+                        e,
+                    )
+                }
+                throw e
+            }
             session = newSession
         }
     }

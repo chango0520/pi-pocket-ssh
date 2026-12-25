@@ -34,8 +34,8 @@ jobs:
       - name: Run core-rpc unit tests
         run: gradle :core-rpc:test --no-daemon
 
-      - name: Compile core-ssh
-        run: gradle :core-ssh:classes --no-daemon
+      - name: Run core-ssh unit tests
+        run: gradle :core-ssh:test --no-daemon
 
       - name: Build Debug APK
         run: gradle :app:assembleDebug --no-daemon
