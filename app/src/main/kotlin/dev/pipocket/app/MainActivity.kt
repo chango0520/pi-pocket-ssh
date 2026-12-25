@@ -29,13 +29,17 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.Icon
+import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -50,21 +54,21 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.pipocket.app.ui.AppScreen
 import dev.pipocket.app.ui.MainViewModel
+import dev.pipocket.app.ui.screens.AppDrawerContent
 import dev.pipocket.app.ui.screens.ChatScreen
 import dev.pipocket.app.ui.screens.HostSetupScreen
-import dev.pipocket.app.ui.screens.ProjectsScreen
 import dev.pipocket.app.ui.screens.ProviderManagerSheet
-import dev.pipocket.app.ui.screens.TerminalScreen
 import dev.pipocket.app.ui.theme.AccentSoft
+import dev.pipocket.app.ui.theme.AppRadius
 import dev.pipocket.app.ui.theme.EmeraldAccent
 import dev.pipocket.app.ui.theme.PiPocketTheme
 import dev.pipocket.app.ui.theme.RoseError
 import dev.pipocket.app.ui.theme.SlateBg
-import dev.pipocket.app.ui.theme.SlateBorder
 import dev.pipocket.app.ui.theme.SlateSurface
 import dev.pipocket.app.ui.theme.TextPrimary
 import dev.pipocket.app.ui.theme.TextSecondary
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     private val viewModel: MainViewModel by viewModels()
@@ -75,6 +79,8 @@ class MainActivity : ComponentActivity() {
             PiPocketTheme {
                 val state by viewModel.state.collectAsStateWithLifecycle()
                 val clipboard = LocalClipboardManager.current
+                val drawerState = rememberDrawerState(DrawerValue.Closed)
+                val scope = rememberCoroutineScope()
                 val bannerText = state.errorBanner ?: state.infoBanner
                 val isError = state.errorBanner != null
                 var expandedError by remember { mutableStateOf<String?>(null) }
@@ -100,16 +106,15 @@ class MainActivity : ComponentActivity() {
                             .fillMaxWidth()
                             .padding(horizontal = 16.dp, vertical = 6.dp),
                     ) {
-                        val shape = CircleShape
                         Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                             Row(
                                 modifier = Modifier
-                                    .clip(shape)
+                                    .clip(CircleShape)
                                     .background(if (isError) SlateSurface else AccentSoft)
                                     .border(
                                         1.dp,
                                         if (isError) RoseError.copy(alpha = 0.55f) else EmeraldAccent.copy(alpha = 0.45f),
-                                        shape,
+                                        CircleShape,
                                     )
                                     .clickable {
                                         if (isError && (bannerText?.length ?: 0) > 40) {
@@ -153,47 +158,63 @@ class MainActivity : ComponentActivity() {
                         when (state.screen) {
                             AppScreen.HOST_SETUP -> HostSetupScreen(
                                 state = state,
+                                onBack = if (state.savedProfile != null && state.savedKeyPresent) {
+                                    viewModel::backToChat
+                                } else {
+                                    null
+                                },
+                                onDisconnect = viewModel::disconnect,
                                 onConnect = viewModel::saveAndConnect,
                                 onQuickConnect = viewModel::quickConnectSaved,
                             )
 
-                            AppScreen.PROJECTS -> ProjectsScreen(
-                                state = state,
-                                onRefresh = viewModel::refreshProjects,
-                                onCreateProject = viewModel::createProject,
-                                onOpenProject = { proj, cont -> viewModel.openProject(proj, continueLast = cont) },
-                                onOpenTerminal = { viewModel.navigateTo(AppScreen.TERMINAL) },
-                                onDisconnect = viewModel::disconnect,
-                            )
-
-                            AppScreen.CHAT -> ChatScreen(
-                                state = state,
-                                onBack = { viewModel.navigateTo(AppScreen.PROJECTS) },
-                                onSendPrompt = viewModel::sendPrompt,
-                                onAbort = viewModel::abortRun,
-                                onNewSession = viewModel::newSession,
-                                onSwitchModel = viewModel::switchModel,
-                                onReloadModels = viewModel::reloadModels,
-                                onOpenProviderManager = viewModel::openProviderManager,
-                                onSetThinking = viewModel::setThinkingLevel,
-                                onCompact = viewModel::compactContext,
-                                onQuickCommand = viewModel::runQuickCommand,
-                                onOpenTerminal = { viewModel.navigateTo(AppScreen.TERMINAL) },
-                                onUiConfirm = viewModel::answerExtensionUiConfirm,
-                                onUiValue = viewModel::answerExtensionUiValue,
-                                onUiCancel = viewModel::cancelExtensionUi,
-                            )
-
-                            AppScreen.TERMINAL -> TerminalScreen(
-                                state = state,
-                                onBack = {
-                                    val back = if (state.activeProject != null) AppScreen.CHAT else AppScreen.PROJECTS
-                                    viewModel.navigateTo(back)
+                            AppScreen.CHAT -> ModalNavigationDrawer(
+                                drawerState = drawerState,
+                                drawerContent = {
+                                    AppDrawerContent(
+                                        state = state,
+                                        onRefresh = viewModel::refreshWorkspace,
+                                        onCreateProject = { name ->
+                                            scope.launch { drawerState.close() }
+                                            viewModel.createProject(name)
+                                        },
+                                        onSelectProject = { proj ->
+                                            scope.launch { drawerState.close() }
+                                            viewModel.openProject(proj, continueLast = true)
+                                        },
+                                        onSelectSession = { sess ->
+                                            scope.launch { drawerState.close() }
+                                            viewModel.openRecentSession(sess)
+                                        },
+                                        onOpenProviders = {
+                                            scope.launch { drawerState.close() }
+                                            viewModel.openProviderManager()
+                                        },
+                                        onOpenHostSettings = {
+                                            scope.launch { drawerState.close() }
+                                            viewModel.openHostSettings()
+                                        },
+                                    )
                                 },
-                                onReconnect = { viewModel.openTerminal() },
-                                onSendLine = viewModel::sendTerminalLine,
-                                onSendRaw = viewModel::sendTerminalRaw,
-                            )
+                            ) {
+                                ChatScreen(
+                                    state = state,
+                                    onOpenDrawer = { scope.launch { drawerState.open() } },
+                                    onOpenHostSettings = viewModel::openHostSettings,
+                                    onReconnect = viewModel::quickConnectSaved,
+                                    onSendPrompt = viewModel::sendPrompt,
+                                    onAbort = viewModel::abortRun,
+                                    onNewSession = viewModel::newSession,
+                                    onSwitchModel = viewModel::switchModel,
+                                    onReloadModels = viewModel::reloadModels,
+                                    onOpenProviderManager = viewModel::openProviderManager,
+                                    onSetThinking = viewModel::setThinkingLevel,
+                                    onCompact = viewModel::compactContext,
+                                    onUiConfirm = viewModel::answerExtensionUiConfirm,
+                                    onUiValue = viewModel::answerExtensionUiValue,
+                                    onUiCancel = viewModel::cancelExtensionUi,
+                                )
+                            }
                         }
                     }
                 }
@@ -201,13 +222,18 @@ class MainActivity : ComponentActivity() {
                 if (state.showProviderSheet) {
                     ProviderManagerSheet(
                         providers = state.customProviders,
+                        envStatus = state.envStatus,
                         diagnostic = state.modelsDiagnostic,
                         isBusy = state.isManagingProviders,
+                        isDiscovering = state.isDiscoveringModels,
+                        discoveredModelIds = state.discoveredModelIds,
+                        discoverError = state.discoverError,
                         onDismiss = viewModel::dismissProviderManager,
                         onRefresh = viewModel::refreshProviders,
                         onSaveProvider = viewModel::saveProvider,
                         onDeleteProvider = viewModel::deleteProvider,
-                        onOpenPiInTerminal = viewModel::openPiInTerminal,
+                        onDiscoverModels = viewModel::discoverModels,
+                        onClearDiscovery = viewModel::clearDiscovery,
                     )
                 }
 
@@ -215,7 +241,7 @@ class MainActivity : ComponentActivity() {
                     AlertDialog(
                         onDismissRequest = { expandedError = null },
                         containerColor = SlateSurface,
-                        shape = RoundedCornerShape(24.dp),
+                        shape = RoundedCornerShape(AppRadius.xl),
                         title = { Text("错误详情", color = RoseError, fontWeight = FontWeight.Bold) },
                         text = {
                             Text(
@@ -251,8 +277,8 @@ class MainActivity : ComponentActivity() {
                     AlertDialog(
                         onDismissRequest = { viewModel.resolveHostKey(false) },
                         containerColor = SlateSurface,
-                        shape = RoundedCornerShape(24.dp),
-                        title = { Text("确认 SSH 主机指纹") },
+                        shape = RoundedCornerShape(AppRadius.xl),
+                        title = { Text("确认 SSH 主机指纹", color = TextPrimary) },
                         text = { Text("${prompt.host}\n\n${prompt.message}", fontSize = 12.sp, color = TextSecondary) },
                         confirmButton = {
                             Button(

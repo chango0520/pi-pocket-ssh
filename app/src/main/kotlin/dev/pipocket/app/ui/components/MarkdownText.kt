@@ -17,6 +17,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -29,8 +30,9 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import dev.pipocket.app.ui.theme.SlateBg
+import dev.pipocket.app.ui.theme.AppRadius
 import dev.pipocket.app.ui.theme.SlateBorder
+import dev.pipocket.app.ui.theme.SlateSurface
 import dev.pipocket.app.ui.theme.SlateSurfaceHigh
 import dev.pipocket.app.ui.theme.TextPrimary
 import dev.pipocket.app.ui.theme.TextSecondary
@@ -42,27 +44,28 @@ private sealed interface MdSegment {
 
 /**
  * Fast, zero-dependency Markdown renderer tailored for streaming LLM replies.
- * Handles fenced code blocks (with one-tap copy), headings, bold, and inline code.
+ * Memoizes parsing and inline formatting so streaming updates stay smooth.
  */
 @Composable
 fun MarkdownText(
     text: String,
     modifier: Modifier = Modifier,
 ) {
-    val segments = splitMarkdown(text)
+    val segments = remember(text) { splitMarkdown(text) }
     Column(
         modifier = modifier,
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         segments.forEach { segment ->
             when (segment) {
                 is MdSegment.Prose -> {
                     val trimmed = segment.text.trimEnd('\n')
                     if (trimmed.isNotEmpty()) {
+                        val formatted = remember(trimmed) { formatInlineMarkdown(trimmed) }
                         Text(
-                            text = formatInlineMarkdown(trimmed),
+                            text = formatted,
                             fontSize = 14.sp,
-                            lineHeight = 20.sp,
+                            lineHeight = 22.sp,
                             color = TextPrimary,
                         )
                     }
@@ -80,15 +83,15 @@ private fun CodeBlockCard(lang: String, code: String) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
-            .background(SlateBg)
-            .border(1.dp, SlateBorder, RoundedCornerShape(10.dp)),
+            .clip(RoundedCornerShape(AppRadius.md))
+            .background(SlateSurface)
+            .border(1.dp, SlateBorder, RoundedCornerShape(AppRadius.md)),
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(SlateSurfaceHigh)
-                .padding(horizontal = 10.dp, vertical = 4.dp),
+                .background(SlateSurfaceHigh.copy(alpha = 0.7f))
+                .padding(horizontal = 12.dp, vertical = 5.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -99,27 +102,27 @@ private fun CodeBlockCard(lang: String, code: String) {
                 fontFamily = FontFamily.Monospace,
             )
             IconButton(
-                onClick = { clipboard.setText(AnnotatedString(code)) },
-                modifier = Modifier.size(28.dp),
+                onClick = { clipboard.setText(AnnotatedString(code.trimEnd('\n'))) },
+                modifier = Modifier.size(26.dp),
             ) {
                 Icon(
                     imageVector = Icons.Rounded.ContentCopy,
                     contentDescription = "复制代码",
                     tint = TextSecondary,
-                    modifier = Modifier.size(15.dp),
+                    modifier = Modifier.size(14.dp),
                 )
             }
         }
         Text(
             text = code.trimEnd('\n'),
             fontSize = 12.sp,
-            lineHeight = 17.sp,
+            lineHeight = 18.sp,
             fontFamily = FontFamily.Monospace,
             color = Color(0xFFE2E8F0),
             modifier = Modifier
                 .fillMaxWidth()
                 .horizontalScroll(rememberScrollState())
-                .padding(10.dp),
+                .padding(12.dp),
         )
     }
 }
@@ -167,7 +170,12 @@ private fun formatInlineMarkdown(text: String): AnnotatedString = buildAnnotated
     val lines = text.split('\n')
     lines.forEachIndexed { lineIdx, rawLine ->
         val isHeading = rawLine.startsWith("# ") || rawLine.startsWith("## ") || rawLine.startsWith("### ")
-        val line = rawLine.trimStart('#', ' ').takeIf { isHeading } ?: rawLine
+        val line = when {
+            isHeading -> rawLine.trimStart('#', ' ')
+            rawLine.startsWith("- ") -> "•  ${rawLine.removePrefix("- ")}"
+            rawLine.startsWith("* ") -> "•  ${rawLine.removePrefix("* ")}"
+            else -> rawLine
+        }
         val startOffset = length
         var i = 0
         while (i < line.length) {

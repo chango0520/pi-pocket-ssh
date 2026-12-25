@@ -2,19 +2,19 @@ package dev.pipocket.ssh
 
 /**
  * High-level remote server operations executed over SSH.
- * All paths and names are safely escaped before hitting the remote shell.
+ * All paths, variable names, and identifiers are validated/escaped before hitting the remote shell.
  */
 object ServerOps {
+    private val envVarNameRegex = Regex("^[A-Za-z_][A-Za-z0-9_]*$")
+    private val httpStatusRegex = Regex("__HTTP__(\\d{3})\\s*$")
 
     suspend fun probe(ssh: SshConnection): HostProbe {
         val script = """
             export PATH="${'$'}HOME/.pi/agent/bin:${'$'}HOME/.local/bin:${'$'}PATH"
             echo "USER=${'$'}(whoami)"
             if command -v pi >/dev/null 2>&1; then echo "PI=${'$'}(pi --version 2>/dev/null | head -n1)"; else echo "PI="; fi
-            if command -v tmux >/dev/null 2>&1; then echo "TMUX=1"; else echo "TMUX=0"; fi
             echo "MEM=${'$'}(free -m 2>/dev/null | awk '/^Mem:/ {printf "%d/%d", ${'$'}3, ${'$'}2}')"
             echo "SWAP=${'$'}(free -m 2>/dev/null | awk '/^Swap:/ {printf "%d/%d", ${'$'}3, ${'$'}2}')"
-            echo "DISK=${'$'}(df -h ~ 2>/dev/null | awk 'NR==2 {printf "%s/%s (%s)", ${'$'}3, ${'$'}2, ${'$'}5}')"
         """.trimIndent()
         val res = ssh.exec(script)
         val map = res.stdout.lineSequence()
@@ -24,31 +24,13 @@ object ServerOps {
             }
             .toMap()
 
-        val memory = parseMemory(map["MEM"].orEmpty(), map["SWAP"].orEmpty())
         return HostProbe(
             whoami = map["USER"].orEmpty(),
             piVersion = map["PI"]?.takeIf { it.isNotBlank() },
-            hasTmux = map["TMUX"] == "1",
-            memory = memory,
-            diskSummary = map["DISK"].orEmpty(),
+            hasTmux = false,
+            memory = parseMemory(map["MEM"].orEmpty(), map["SWAP"].orEmpty()),
+            diskSummary = "",
         )
-    }
-
-    suspend fun fetchMemory(ssh: SshConnection): MemorySnapshot? {
-        val res = ssh.exec(
-            """
-            free -m 2>/dev/null | awk '/^Mem:/ {printf "MEM=%d/%d\n", ${'$'}3, ${'$'}2} /^Swap:/ {printf "SWAP=%d/%d\n", ${'$'}3, ${'$'}2}'
-            """.trimIndent(),
-        )
-        var mem = ""
-        var swap = ""
-        res.stdout.lineSequence().forEach { line ->
-            when {
-                line.startsWith("MEM=") -> mem = line.removePrefix("MEM=").trim()
-                line.startsWith("SWAP=") -> swap = line.removePrefix("SWAP=").trim()
-            }
-        }
-        return parseMemory(mem, swap)
     }
 
     internal fun buildListProjectsCommand(workspaceRoot: String): String {
@@ -112,7 +94,11 @@ object ServerOps {
             fi
         """.trimIndent()
         val res = ssh.exec(cmd)
-        return res.stdout.lineSequence()
+        return parseRecentSessions(res.stdout)
+    }
+
+    internal fun parseRecentSessions(stdout: String): List<RemoteSessionFile> =
+        stdout.lineSequence()
             .filter { it.isNotBlank() }
             .mapNotNull { line ->
                 val parts = line.split('\t', limit = 2)
@@ -124,15 +110,16 @@ object ServerOps {
                         path = path,
                         name = path.substringAfterLast('/'),
                         modifiedEpochSec = ts,
+                        projectHint = extractProjectHintFromSessionPath(path),
                     )
                 }
             }
             .toList()
-    }
 
-    suspend fun runInProject(ssh: SshConnection, projectPath: String, command: String): ExecResult {
-        val cmd = "cd ${expandTildeForShell(projectPath)} && $command"
-        return ssh.exec(cmd, timeoutMs = 45_000L)
+    internal fun extractProjectHintFromSessionPath(path: String): String {
+        val parent = path.substringBeforeLast('/', "").substringAfterLast('/', "")
+        if (!parent.startsWith("--") || !parent.endsWith("--")) return ""
+        return parent.removePrefix("--").removeSuffix("--").substringAfterLast('-').ifBlank { parent }
     }
 
     suspend fun readModelsJson(ssh: SshConnection): String? {
@@ -156,11 +143,42 @@ object ServerOps {
         return ssh.exec(cmd)
     }
 
-    suspend fun diagnosePiModels(ssh: SshConnection): String {
+    internal fun buildEnvCheckCommand(varNames: Collection<String>): String? {
+        val safeNames = varNames.map { it.trim() }.filter { envVarNameRegex.matches(it) }.distinct()
+        if (safeNames.isEmpty()) return null
+        return safeNames.joinToString("\n") { name ->
+            """if [ -n "${'$'}{$name:-}" ]; then printf "ENV\t%s\t1\n" "$name"; else printf "ENV\t%s\t0\n" "$name"; fi"""
+        }
+    }
+
+    internal fun parseEnvCheckOutput(stdout: String): Map<String, Boolean> =
+        stdout.lineSequence()
+            .filter { it.startsWith("ENV\t") }
+            .mapNotNull { line ->
+                val parts = line.split('\t')
+                if (parts.size < 3) null else parts[1] to (parts[2].trim() == "1")
+            }
+            .toMap()
+
+    /** Checks whether referenced env vars exist in the non-interactive SSH environment without leaking values. */
+    suspend fun checkEnvVars(ssh: SshConnection, varNames: Collection<String>): Map<String, Boolean> {
+        val cmd = buildEnvCheckCommand(varNames) ?: return emptyMap()
+        val res = ssh.exec(cmd)
+        return parseEnvCheckOutput(res.stdout)
+    }
+
+    suspend fun diagnosePiModels(ssh: SshConnection, envVarNames: Collection<String> = emptyList()): String {
+        val envSection = buildEnvCheckCommand(envVarNames)?.let {
+            """
+            echo "--- env (非交互 SSH) ---"
+            $it
+            """.trimIndent()
+        }.orEmpty()
         val cmd = """
             export PATH="${'$'}HOME/.pi/agent/bin:${'$'}HOME/.local/bin:${'$'}PATH"
             echo "models.json:"
             if [ -f "${'$'}HOME/.pi/agent/models.json" ]; then ls -l "${'$'}HOME/.pi/agent/models.json"; else echo "  (不存在)"; fi
+            $envSection
             echo "--- pi --list-models ---"
             pi --list-models 2>&1 | head -n 40
         """.trimIndent()
@@ -172,6 +190,69 @@ object ServerOps {
                 append(res.stderr.trim())
             }
         }.ifBlank { "(无输出)" }
+    }
+
+    internal fun buildModelsEndpointUrl(baseUrl: String, api: String): String {
+        val clean = baseUrl.trim().trimEnd('/')
+        val path = clean.substringAfter("://", "").substringAfter('/', "")
+        return when (api) {
+            "anthropic-messages" -> if (path.endsWith("v1") || path.contains("v1/")) "$clean/models" else "$clean/v1/models"
+            "google-generative-ai" -> if (path.contains("v1")) "$clean/models" else "$clean/v1beta/models"
+            else -> if (path.isBlank()) "$clean/v1/models" else "$clean/models"
+        }
+    }
+
+    internal fun buildCurlModelsConfig(api: String, baseUrl: String, apiKey: String): String {
+        val url = buildModelsEndpointUrl(baseUrl, api)
+        require(!url.contains('\n') && !url.contains('\r')) { "Base URL 非法" }
+        require(!apiKey.contains('\n') && !apiKey.contains('\r')) { "API Key 非法" }
+        fun esc(value: String): String = value.replace("\\", "\\\\").replace("\"", "\\\"")
+        return buildString {
+            append("url = \"").append(esc(url)).append("\"\n")
+            if (apiKey.isNotBlank()) {
+                when (api) {
+                    "anthropic-messages" -> {
+                        append("header = \"x-api-key: ").append(esc(apiKey)).append("\"\n")
+                        append("header = \"anthropic-version: 2023-06-01\"\n")
+                    }
+                    "google-generative-ai" -> {
+                        append("header = \"x-goog-api-key: ").append(esc(apiKey)).append("\"\n")
+                    }
+                    else -> {
+                        append("header = \"Authorization: Bearer ").append(esc(apiKey)).append("\"\n")
+                    }
+                }
+            }
+            append("header = \"Accept: application/json\"\n")
+        }
+    }
+
+    internal fun splitHttpStatus(stdout: String): Pair<Int?, String> {
+        val match = httpStatusRegex.find(stdout) ?: return null to stdout
+        val code = match.groupValues[1].toIntOrNull()
+        val body = stdout.substring(0, match.range.first).trimEnd('\r', '\n')
+        return code to body
+    }
+
+    /**
+     * Fetches the model list from the remote server using `curl -K -` so credentials
+     * stay on stdin instead of appearing in shell command arguments.
+     */
+    suspend fun fetchRemoteModelsRaw(
+        ssh: SshConnection,
+        api: String,
+        baseUrl: String,
+        apiKey: String,
+    ): Pair<Int?, String> {
+        val config = buildCurlModelsConfig(api, baseUrl, apiKey)
+        val cmd = "command -v curl >/dev/null 2>&1 || { echo '__NO_CURL__' >&2; exit 127; }; curl -sS --max-time 15 -w '\\n__HTTP__%{http_code}' -K -"
+        val res = ssh.execWithStdin(cmd, config.toByteArray(Charsets.UTF_8), timeoutMs = 20_000L)
+        if (res.exitCode != 0 && res.stdout.isBlank()) {
+            val err = res.stderr.trim()
+            if (err.contains("__NO_CURL__")) error("服务器未安装 curl，请手动填写模型 ID")
+            error(err.ifBlank { "curl 请求失败 (exit=${res.exitCode})" })
+        }
+        return splitHttpStatus(res.stdout)
     }
 
     private fun parseMemory(mem: String, swap: String): MemorySnapshot? {

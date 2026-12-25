@@ -35,4 +35,52 @@ class ServerOpsTest {
             tmpHome.deleteRecursively()
         }
     }
+
+    @Test
+    fun envCheckDistinguishesSetAndUnsetWithoutLeakingValues() {
+        val cmd = ServerOps.buildEnvCheckCommand(listOf("PRESENT_KEY", "MISSING_KEY", "bad;name"))!!
+        val proc = ProcessBuilder("bash", "-c", cmd).apply {
+            environment()["PRESENT_KEY"] = "super-secret-value"
+            environment().remove("MISSING_KEY")
+        }.start()
+        val stdout = proc.inputStream.bufferedReader().readText()
+        assertEquals(0, proc.waitFor())
+        assertFalse(stdout.contains("super-secret-value"))
+
+        val parsed = ServerOps.parseEnvCheckOutput(stdout)
+        assertEquals(true, parsed["PRESENT_KEY"])
+        assertEquals(false, parsed["MISSING_KEY"])
+        assertFalse(parsed.containsKey("bad;name"))
+    }
+
+    @Test
+    fun buildsModelsUrlAndCurlConfigSafely() {
+        assertEquals(
+            "https://api.example.com/v1/models",
+            ServerOps.buildModelsEndpointUrl("https://api.example.com", "openai-completions"),
+        )
+        assertEquals(
+            "https://api.example.com/v1/models",
+            ServerOps.buildModelsEndpointUrl("https://api.example.com/v1/", "openai-completions"),
+        )
+        assertEquals(
+            "https://api.anthropic.com/v1/models",
+            ServerOps.buildModelsEndpointUrl("https://api.anthropic.com", "anthropic-messages"),
+        )
+        val cfg = ServerOps.buildCurlModelsConfig("openai-completions", "https://api.example.com/v1", "sk-test\"1")
+        assertTrue(cfg.contains("url = \"https://api.example.com/v1/models\""))
+        assertTrue(cfg.contains("Authorization: Bearer sk-test\\\"1"))
+
+        val (status, body) = ServerOps.splitHttpStatus("{\"data\":[]}\n__HTTP__200\n")
+        assertEquals(200, status)
+        assertEquals("{\"data\":[]}", body)
+    }
+
+    @Test
+    fun extractsProjectHintFromPiSessionPath() {
+        assertEquals(
+            "test",
+            ServerOps.extractProjectHintFromSessionPath("/home/dev/.pi/agent/sessions/--home-dev-code-test--/2026-12-25.jsonl"),
+        )
+    }
 }

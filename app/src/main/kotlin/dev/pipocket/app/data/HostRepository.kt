@@ -2,6 +2,7 @@ package dev.pipocket.app.data
 
 import android.content.Context
 import dev.pipocket.ssh.HostProfile
+import dev.pipocket.ssh.ProjectDir
 import dev.pipocket.ssh.SshCredentials
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
@@ -66,6 +67,21 @@ class HostRepository(context: Context) {
         editor.apply()
     }
 
+    fun saveLastProject(project: ProjectDir) {
+        prefs.edit()
+            .putString(KEY_LAST_PROJECT_PATH, project.fullPath)
+            .putString(KEY_LAST_PROJECT_NAME, project.name)
+            .putBoolean(KEY_LAST_PROJECT_GIT, project.isGitRepo)
+            .apply()
+    }
+
+    fun loadLastProject(): ProjectDir? {
+        val path = prefs.getString(KEY_LAST_PROJECT_PATH, null)?.takeIf { it.isNotBlank() } ?: return null
+        val name = prefs.getString(KEY_LAST_PROJECT_NAME, null)?.takeIf { it.isNotBlank() }
+            ?: path.substringAfterLast('/')
+        return ProjectDir(name = name, fullPath = path, isGitRepo = prefs.getBoolean(KEY_LAST_PROJECT_GIT, false))
+    }
+
     fun clearHost() {
         prefs.edit().clear().apply()
     }
@@ -74,5 +90,8 @@ class HostRepository(context: Context) {
         private const val KEY_PROFILE = "host_profile_json"
         private const val KEY_PRIVATE_KEY = "ssh_private_key_enc"
         private const val KEY_PASSPHRASE = "ssh_passphrase_enc"
+        private const val KEY_LAST_PROJECT_PATH = "last_project_path"
+        private const val KEY_LAST_PROJECT_NAME = "last_project_name"
+        private const val KEY_LAST_PROJECT_GIT = "last_project_git"
     }
 }

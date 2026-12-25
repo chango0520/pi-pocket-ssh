@@ -1,7 +1,6 @@
 package dev.pipocket.ssh
 
 import com.jcraft.jsch.ChannelExec
-import com.jcraft.jsch.ChannelShell
 import com.jcraft.jsch.JSch
 import com.jcraft.jsch.Session
 import com.jcraft.jsch.UserInfo
@@ -101,55 +100,83 @@ class SshConnection(
     }
 
     suspend fun exec(command: String, timeoutMs: Long = 20_000L): ExecResult =
-        withContext(Dispatchers.IO) {
-            val s = requireSession()
-            val channel = s.openChannel("exec") as ChannelExec
-            channel.setCommand(command)
+        runExec(command = command, stdinBytes = null, timeoutMs = timeoutMs)
+
+    /**
+     * Executes a non-interactive remote command while feeding [stdinBytes] and closing stdin
+     * so secrets (e.g., `curl -K -` config) never appear in shell arguments or process lists.
+     */
+    suspend fun execWithStdin(command: String, stdinBytes: ByteArray, timeoutMs: Long = 20_000L): ExecResult =
+        runExec(command = command, stdinBytes = stdinBytes, timeoutMs = timeoutMs)
+
+    private suspend fun runExec(
+        command: String,
+        stdinBytes: ByteArray?,
+        timeoutMs: Long,
+    ): ExecResult = withContext(Dispatchers.IO) {
+        val s = requireSession()
+        val channel = s.openChannel("exec") as ChannelExec
+        channel.setCommand(command)
+        channel.setPty(false)
+        if (stdinBytes == null) {
             channel.inputStream = null
-            val outStream = ByteArrayOutputStream()
-            val errStream = ByteArrayOutputStream()
-            val stdout = channel.inputStream
-            val errInput = channel.errStream
-            channel.connect(timeoutMs.toInt().coerceAtMost(30_000))
-
-            val errThread = Thread {
-                runCatching {
-                    val buf = ByteArray(2048)
-                    while (true) {
-                        val n = errInput.read(buf)
-                        if (n < 0) break
-                        errStream.write(buf, 0, n)
-                    }
-                }
-            }.apply { isDaemon = true; start() }
-
-            val outThread = Thread {
-                runCatching {
-                    val buf = ByteArray(4096)
-                    while (true) {
-                        val n = stdout.read(buf)
-                        if (n < 0) break
-                        outStream.write(buf, 0, n)
-                    }
-                }
-            }.apply { isDaemon = true; start() }
-
-            val deadline = System.currentTimeMillis() + timeoutMs
-            while (!channel.isClosed && System.currentTimeMillis() < deadline) {
-                Thread.sleep(20)
-            }
-            val remaining = (deadline - System.currentTimeMillis()).coerceAtLeast(1_000L).coerceAtMost(3_000L)
-            outThread.join(remaining)
-            errThread.join(1_000L)
-            val exitCode = channel.exitStatus
-            channel.disconnect()
-
-            ExecResult(
-                exitCode = exitCode,
-                stdout = outStream.toString(StandardCharsets.UTF_8.name()),
-                stderr = errStream.toString(StandardCharsets.UTF_8.name()),
-            )
         }
+
+        val outStream = ByteArrayOutputStream()
+        val errStream = ByteArrayOutputStream()
+        // Grab streams before connect() to avoid losing early output on fast commands.
+        val stdout = channel.inputStream
+        val errInput = channel.errStream
+        val stdin: OutputStream? = if (stdinBytes != null) channel.outputStream else null
+
+        channel.connect(timeoutMs.toInt().coerceAtMost(30_000))
+
+        if (stdin != null && stdinBytes != null) {
+            runCatching {
+                stdin.write(stdinBytes)
+                stdin.flush()
+                stdin.close()
+            }
+        }
+
+        val errThread = Thread {
+            runCatching {
+                val buf = ByteArray(2048)
+                while (true) {
+                    val n = errInput.read(buf)
+                    if (n < 0) break
+                    errStream.write(buf, 0, n)
+                }
+            }
+        }.apply { isDaemon = true; start() }
+
+        val outThread = Thread {
+            runCatching {
+                val buf = ByteArray(4096)
+                while (true) {
+                    val n = stdout.read(buf)
+                    if (n < 0) break
+                    outStream.write(buf, 0, n)
+                }
+            }
+        }.apply { isDaemon = true; start() }
+
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (!channel.isClosed && System.currentTimeMillis() < deadline) {
+            Thread.sleep(20)
+        }
+        val remaining = (deadline - System.currentTimeMillis()).coerceAtLeast(1_000L).coerceAtMost(3_000L)
+        outThread.join(remaining)
+        errThread.join(1_000L)
+        val exitCode = channel.exitStatus
+        channel.disconnect()
+
+        ExecResult(
+            exitCode = exitCode,
+            stdout = outStream.toString(StandardCharsets.UTF_8.name()),
+            stderr = errStream.toString(StandardCharsets.UTF_8.name()),
+        )
+    }
 
     /**
      * Launches `pi --mode rpc` in [workingDir] over a dedicated SSH Exec channel.
@@ -193,36 +220,9 @@ class SshConnection(
         )
     }
 
-    suspend fun openInteractiveShell(cols: Int = 80, rows: Int = 24): InteractiveShellHandle =
-        withContext(Dispatchers.IO) {
-            val s = requireSession()
-            val channel = s.openChannel("shell") as ChannelShell
-            channel.setPtyType("xterm-256color", cols, rows, 0, 0)
-            val input = channel.inputStream
-            val output = channel.outputStream
-            channel.connect(15_000)
-            InteractiveShellHandle(channel, input, output)
-        }
-
     override fun close() {
         runCatching { session?.disconnect() }
         session = null
-    }
-}
-
-class InteractiveShellHandle(
-    private val channel: ChannelShell,
-    val stdout: InputStream,
-    val stdin: OutputStream,
-) : Closeable {
-    val isConnected: Boolean get() = channel.isConnected
-
-    fun resize(cols: Int, rows: Int) {
-        runCatching { channel.setPtySize(cols, rows, 0, 0) }
-    }
-
-    override fun close() {
-        runCatching { channel.disconnect() }
     }
 }
 

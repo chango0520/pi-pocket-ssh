@@ -49,4 +49,5 @@ data class RemoteSessionFile(
     val path: String,
     val name: String,
     val modifiedEpochSec: Long,
+    val projectHint: String = "",
 )
