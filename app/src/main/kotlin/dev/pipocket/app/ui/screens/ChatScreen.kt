@@ -222,10 +222,10 @@ fun ChatScreen(
                 }
             }
 
-            // Combined Model + Thinking pill
+            // Combined Model + Thinking pill (capped so project title stays legible)
             val m = state.currentModel
             val modelLabel = if (m != null && m.id != "unknown") {
-                val base = m.displayName.take(16)
+                val base = m.displayName
                 if (state.thinkingLevel != "off") "$base · ${state.thinkingLevel}" else base
             } else {
                 "选模型"
@@ -234,6 +234,7 @@ fun ChatScreen(
             Row(
                 modifier = Modifier
                     .height(36.dp)
+                    .widthIn(max = 152.dp)
                     .clip(CircleShape)
                     .background(if (missingModels) AmberSoft else SlateSurface)
                     .border(
@@ -242,7 +243,7 @@ fun ChatScreen(
                         CircleShape,
                     )
                     .clickable { showModelSheet = true }
-                    .padding(horizontal = 11.dp),
+                    .padding(horizontal = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(3.dp),
             ) {
@@ -257,11 +258,12 @@ fun ChatScreen(
                 }
                 Text(
                     text = modelLabel,
-                    fontSize = 12.sp,
+                    fontSize = 11.sp,
                     fontWeight = FontWeight.Medium,
                     color = if (missingModels) AmberWarn else TextPrimary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
                 )
                 Icon(
                     imageVector = Icons.Rounded.KeyboardArrowDown,

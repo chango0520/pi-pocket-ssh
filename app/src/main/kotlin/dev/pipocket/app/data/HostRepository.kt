@@ -82,6 +82,14 @@ class HostRepository(context: Context) {
         return ProjectDir(name = name, fullPath = path, isGitRepo = prefs.getBoolean(KEY_LAST_PROJECT_GIT, false))
     }
 
+    fun clearLastProject() {
+        prefs.edit()
+            .remove(KEY_LAST_PROJECT_PATH)
+            .remove(KEY_LAST_PROJECT_NAME)
+            .remove(KEY_LAST_PROJECT_GIT)
+            .apply()
+    }
+
     fun clearHost() {
         prefs.edit().clear().apply()
     }

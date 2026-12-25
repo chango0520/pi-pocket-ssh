@@ -1,5 +1,13 @@
 package dev.pipocket.app.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -20,6 +28,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.ChatBubbleOutline
+import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.History
@@ -32,11 +43,13 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -44,6 +57,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontFamily
@@ -57,6 +71,7 @@ import dev.pipocket.app.ui.theme.AmberWarn
 import dev.pipocket.app.ui.theme.AppRadius
 import dev.pipocket.app.ui.theme.AppSpace
 import dev.pipocket.app.ui.theme.EmeraldAccent
+import dev.pipocket.app.ui.theme.RoseError
 import dev.pipocket.app.ui.theme.SlateBg
 import dev.pipocket.app.ui.theme.SlateBorder
 import dev.pipocket.app.ui.theme.SlateSurface
@@ -66,6 +81,7 @@ import dev.pipocket.app.ui.theme.TextPrimary
 import dev.pipocket.app.ui.theme.TextSecondary
 import dev.pipocket.ssh.ProjectDir
 import dev.pipocket.ssh.RemoteSessionFile
+import dev.pipocket.ssh.ServerOps
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -75,27 +91,54 @@ fun AppDrawerContent(
     state: AppUiState,
     onRefresh: () -> Unit,
     onCreateProject: (String) -> Unit,
-    onSelectProject: (ProjectDir) -> Unit,
-    onSelectSession: (RemoteSessionFile) -> Unit,
+    onDeleteProject: (ProjectDir) -> Unit,
+    onNewChatInProject: (ProjectDir) -> Unit,
+    onSelectSession: (ProjectDir, RemoteSessionFile) -> Unit,
+    onSelectOrphanSession: (RemoteSessionFile) -> Unit,
+    onDeleteSession: (RemoteSessionFile) -> Unit,
     onOpenProviders: () -> Unit,
     onOpenHostSettings: () -> Unit,
 ) {
     var showCreateDialog by remember { mutableStateOf(false) }
     var newProjectName by remember { mutableStateOf("") }
+    var expandedProjectPath by remember { mutableStateOf(state.activeProject?.fullPath) }
+    var pendingDeleteProject by remember { mutableStateOf<ProjectDir?>(null) }
+    var pendingDeleteSession by remember { mutableStateOf<RemoteSessionFile?>(null) }
+
+    // Keep active project expanded when switching projects.
+    LaunchedEffect(state.activeProject?.fullPath) {
+        if (expandedProjectPath == null && state.activeProject != null) {
+            expandedProjectPath = state.activeProject.fullPath
+        }
+    }
+
+    val sessionsByProject = remember(state.projects, state.recentSessions) {
+        state.projects.associate { proj ->
+            proj.fullPath to state.recentSessions.filter { ServerOps.sessionMatchesProject(it, proj) }
+        }
+    }
+    val matchedSessionPaths = remember(sessionsByProject) {
+        sessionsByProject.values.flatten().map { it.path }.toSet()
+    }
+    val orphanSessions = remember(state.recentSessions, matchedSessionPaths) {
+        state.recentSessions.filterNot { it.path in matchedSessionPaths }
+    }
 
     ModalDrawerSheet(
         drawerContainerColor = SlateSurface,
         drawerShape = RoundedCornerShape(topEnd = AppRadius.xl, bottomEnd = AppRadius.xl),
-        modifier = Modifier.width(304.dp),
+        modifier = Modifier.width(308.dp),
     ) {
         Column(
             modifier = Modifier
                 .fillMaxHeight()
-                .padding(horizontal = AppSpace.lg, vertical = AppSpace.md),
+                .padding(horizontal = AppSpace.md, vertical = AppSpace.md),
         ) {
             // Header
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 4.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -187,21 +230,21 @@ fun AppDrawerContent(
 
             Spacer(Modifier.height(AppSpace.lg))
 
-            // Scrollable projects & recent sessions
+            // Expandable projects with inline sessions
             LazyColumn(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                item {
+                item(key = "hdr-projects") {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(bottom = 4.dp),
+                            .padding(horizontal = 4.dp, vertical = 4.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            text = "项目",
+                            text = "项目与对话",
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = TextSecondary,
@@ -216,103 +259,173 @@ fun AppDrawerContent(
                             horizontalArrangement = Arrangement.spacedBy(3.dp),
                         ) {
                             Icon(Icons.Rounded.Add, null, tint = EmeraldAccent, modifier = Modifier.size(14.dp))
-                            Text("新建", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = EmeraldAccent)
+                            Text("新建项目", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = EmeraldAccent)
                         }
                     }
                 }
 
                 if (state.projects.isEmpty()) {
-                    item {
+                    item(key = "empty-projects") {
                         Text(
-                            text = if (state.isConnecting || state.isRefreshing) "正在读取项目…" else "暂无项目，点上方「新建」创建",
+                            text = if (state.isConnecting || state.isRefreshing) "正在读取项目…" else "暂无项目，点上方「新建项目」创建",
                             fontSize = 12.sp,
                             color = TextMuted,
-                            modifier = Modifier.padding(vertical = 8.dp, horizontal = 4.dp),
+                            modifier = Modifier.padding(vertical = 10.dp, horizontal = 8.dp),
                         )
                     }
                 } else {
                     items(state.projects, key = { it.fullPath }) { project ->
-                        val active = state.activeProject?.fullPath == project.fullPath
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(AppRadius.sm))
-                                .background(if (active) AccentSoft else Color.Transparent)
-                                .clickable { onSelectProject(project) }
-                                .padding(horizontal = 10.dp, vertical = 9.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            Icon(
-                                imageVector = if (active) Icons.Rounded.FolderOpen else Icons.Rounded.Folder,
-                                contentDescription = null,
-                                tint = if (active) EmeraldAccent else TextSecondary,
-                                modifier = Modifier.size(18.dp),
-                            )
-                            Text(
-                                text = project.name,
-                                fontSize = 14.sp,
-                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                                color = if (active) EmeraldAccent else TextPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
-                            )
-                            if (project.isGitRepo) {
-                                Text(
-                                    text = "git",
-                                    fontSize = 10.sp,
-                                    fontFamily = FontFamily.Monospace,
-                                    color = if (active) EmeraldAccent else TextMuted,
+                        val isActiveProj = state.activeProject?.fullPath == project.fullPath
+                        val isExpanded = expandedProjectPath == project.fullPath
+                        val sessions = sessionsByProject[project.fullPath].orEmpty()
+                        val chevronDeg by animateFloatAsState(
+                            targetValue = if (isExpanded) 90f else 0f,
+                            animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing),
+                            label = "projectChevron",
+                        )
+
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(AppRadius.sm))
+                                    .background(
+                                        when {
+                                            isActiveProj -> AccentSoft
+                                            isExpanded -> SlateSurfaceHigh.copy(alpha = 0.55f)
+                                            else -> Color.Transparent
+                                        },
+                                    )
+                                    .clickable {
+                                        expandedProjectPath = if (isExpanded) null else project.fullPath
+                                    }
+                                    .padding(start = 6.dp, end = 2.dp, top = 6.dp, bottom = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.ChevronRight,
+                                    contentDescription = null,
+                                    tint = if (isActiveProj) EmeraldAccent else TextMuted,
+                                    modifier = Modifier
+                                        .size(16.dp)
+                                        .rotate(chevronDeg),
                                 )
+                                Icon(
+                                    imageVector = if (isExpanded || isActiveProj) Icons.Rounded.FolderOpen else Icons.Rounded.Folder,
+                                    contentDescription = null,
+                                    tint = if (isActiveProj) EmeraldAccent else TextSecondary,
+                                    modifier = Modifier.size(17.dp),
+                                )
+                                Spacer(Modifier.width(4.dp))
+                                Text(
+                                    text = project.name,
+                                    fontSize = 14.sp,
+                                    fontWeight = if (isActiveProj) FontWeight.SemiBold else FontWeight.Normal,
+                                    color = if (isActiveProj) EmeraldAccent else TextPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                if (sessions.isNotEmpty()) {
+                                    Text(
+                                        text = "${sessions.size}",
+                                        fontSize = 10.sp,
+                                        fontFamily = FontFamily.Monospace,
+                                        color = if (isActiveProj) EmeraldAccent else TextMuted,
+                                        modifier = Modifier.padding(horizontal = 4.dp),
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { pendingDeleteProject = project },
+                                    modifier = Modifier.size(28.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.DeleteOutline,
+                                        contentDescription = "删除项目",
+                                        tint = TextMuted,
+                                        modifier = Modifier.size(15.dp),
+                                    )
+                                }
+                            }
+
+                            AnimatedVisibility(
+                                visible = isExpanded,
+                                enter = expandVertically(tween(220, easing = FastOutSlowInEasing)) + fadeIn(tween(180)),
+                                exit = shrinkVertically(tween(180, easing = FastOutSlowInEasing)) + fadeOut(tween(120)),
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(start = 24.dp, top = 3.dp, bottom = 6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                                ) {
+                                    // New conversation row inside this project
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(AppRadius.sm))
+                                            .clickable { onNewChatInProject(project) }
+                                            .padding(horizontal = 8.dp, vertical = 7.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Add,
+                                            contentDescription = null,
+                                            tint = EmeraldAccent,
+                                            modifier = Modifier.size(15.dp),
+                                        )
+                                        Text(
+                                            text = "新对话",
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            color = EmeraldAccent,
+                                        )
+                                    }
+
+                                    if (sessions.isEmpty()) {
+                                        Text(
+                                            text = "暂无历史对话",
+                                            fontSize = 11.sp,
+                                            color = TextMuted,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                        )
+                                    } else {
+                                        sessions.forEach { sess ->
+                                            val isCurrentSess = state.activeSessionFile == sess.path
+                                            SessionRow(
+                                                session = sess,
+                                                isActive = isCurrentSess,
+                                                onClick = { onSelectSession(project, sess) },
+                                                onDelete = { pendingDeleteSession = sess },
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
                 }
 
-                if (state.recentSessions.isNotEmpty()) {
-                    item {
+                if (orphanSessions.isNotEmpty()) {
+                    item(key = "hdr-other") {
                         Text(
-                            text = "最近会话",
-                            fontSize = 12.sp,
+                            text = "其他会话",
+                            fontSize = 11.sp,
                             fontWeight = FontWeight.SemiBold,
-                            color = TextSecondary,
-                            modifier = Modifier.padding(top = AppSpace.lg, bottom = 4.dp),
+                            color = TextMuted,
+                            modifier = Modifier.padding(top = AppSpace.md, bottom = 2.dp, start = 6.dp),
                         )
                     }
-                    items(state.recentSessions.take(6), key = { it.path }) { sess ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(AppRadius.sm))
-                                .clickable { onSelectSession(sess) }
-                                .padding(horizontal = 10.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(9.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.History,
-                                contentDescription = null,
-                                tint = TextMuted,
-                                modifier = Modifier.size(15.dp),
-                            )
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = sess.projectHint.ifBlank { sess.name },
-                                    fontSize = 12.sp,
-                                    color = TextPrimary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Text(
-                                    text = formatSessionTime(sess.modifiedEpochSec),
-                                    fontSize = 10.sp,
-                                    fontFamily = FontFamily.Monospace,
-                                    color = TextMuted,
-                                    maxLines = 1,
-                                )
-                            }
-                        }
+                    items(orphanSessions.take(8), key = { it.path }) { sess ->
+                        SessionRow(
+                            session = sess,
+                            isActive = state.activeSessionFile == sess.path,
+                            showProjectPrefix = true,
+                            onClick = { onSelectOrphanSession(sess) },
+                            onDelete = { pendingDeleteSession = sess },
+                        )
                     }
                 }
             }
@@ -333,6 +446,7 @@ fun AppDrawerContent(
         }
     }
 
+    // Create project dialog
     if (showCreateDialog) {
         val previewName = newProjectName.trim().ifBlank { "my-app" }
         val rootPath = (state.savedProfile?.workspaceRoot ?: "~/code").trimEnd('/')
@@ -388,6 +502,145 @@ fun AppDrawerContent(
                 }
             },
         )
+    }
+
+    // Delete project confirmation
+    pendingDeleteProject?.let { proj ->
+        AlertDialog(
+            onDismissRequest = { pendingDeleteProject = null },
+            containerColor = SlateSurface,
+            shape = RoundedCornerShape(AppRadius.xl),
+            title = { Text("删除项目？", fontWeight = FontWeight.Bold, color = TextPrimary) },
+            text = {
+                Text(
+                    text = "将删除服务器目录 ${proj.fullPath} 及其中的所有文件，无法恢复。",
+                    fontSize = 13.sp,
+                    lineHeight = 19.sp,
+                    color = TextSecondary,
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onDeleteProject(proj)
+                        pendingDeleteProject = null
+                    },
+                    shape = CircleShape,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = RoseError,
+                        contentColor = Color(0xFF2A090F),
+                    ),
+                ) {
+                    Text("删除", fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteProject = null }) {
+                    Text("取消", color = TextSecondary)
+                }
+            },
+        )
+    }
+
+    // Delete session confirmation
+    pendingDeleteSession?.let { sess ->
+        AlertDialog(
+            onDismissRequest = { pendingDeleteSession = null },
+            containerColor = SlateSurface,
+            shape = RoundedCornerShape(AppRadius.xl),
+            title = { Text("删除对话？", fontWeight = FontWeight.Bold, color = TextPrimary) },
+            text = {
+                Text(
+                    text = "将删除「${sess.title.ifBlank { sess.name }}」对应的会话记录文件，无法恢复。",
+                    fontSize = 13.sp,
+                    lineHeight = 19.sp,
+                    color = TextSecondary,
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onDeleteSession(sess)
+                        pendingDeleteSession = null
+                    },
+                    shape = CircleShape,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = RoseError,
+                        contentColor = Color(0xFF2A090F),
+                    ),
+                ) {
+                    Text("删除", fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteSession = null }) {
+                    Text("取消", color = TextSecondary)
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun SessionRow(
+    session: RemoteSessionFile,
+    isActive: Boolean,
+    showProjectPrefix: Boolean = false,
+    onClick: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    val timeLabel = remember(session.modifiedEpochSec) { formatSessionTime(session.modifiedEpochSec) }
+    val displayTitle = remember(session.title, session.projectHint, showProjectPrefix, timeLabel) {
+        val core = session.title.ifBlank { timeLabel.ifBlank { session.name } }
+        if (showProjectPrefix && session.projectHint.isNotBlank()) "${session.projectHint} · $core" else core
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(AppRadius.sm))
+            .background(if (isActive) SlateSurfaceHigh else Color.Transparent)
+            .clickable(onClick = onClick)
+            .padding(start = 8.dp, end = 2.dp, top = 5.dp, bottom = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Icon(
+            imageVector = if (showProjectPrefix) Icons.Rounded.History else Icons.Rounded.ChatBubbleOutline,
+            contentDescription = null,
+            tint = if (isActive) EmeraldAccent else TextMuted,
+            modifier = Modifier.size(14.dp),
+        )
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = displayTitle,
+                fontSize = 12.sp,
+                fontWeight = if (isActive) FontWeight.Medium else FontWeight.Normal,
+                color = if (isActive) EmeraldAccent else TextPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (session.title.isNotBlank() && timeLabel.isNotBlank()) {
+                Text(
+                    text = timeLabel,
+                    fontSize = 10.sp,
+                    fontFamily = FontFamily.Monospace,
+                    color = TextMuted,
+                    maxLines = 1,
+                )
+            }
+        }
+        IconButton(
+            onClick = onDelete,
+            modifier = Modifier.size(26.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.DeleteOutline,
+                contentDescription = "删除对话",
+                tint = TextMuted,
+                modifier = Modifier.size(14.dp),
+            )
+        }
     }
 }
 

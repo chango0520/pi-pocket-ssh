@@ -4,17 +4,22 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.viewModels
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -44,7 +49,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -81,34 +90,153 @@ class MainActivity : ComponentActivity() {
                 val clipboard = LocalClipboardManager.current
                 val drawerState = rememberDrawerState(DrawerValue.Closed)
                 val scope = rememberCoroutineScope()
+                val drawerWidthPx = with(LocalDensity.current) { 308.dp.toPx() }
                 val bannerText = state.errorBanner ?: state.infoBanner
                 val isError = state.errorBanner != null
                 var expandedError by remember { mutableStateOf<String?>(null) }
 
                 LaunchedEffect(state.infoBanner, state.errorBanner) {
                     if (state.errorBanner == null && state.infoBanner != null) {
-                        delay(2_800)
+                        delay(2_600)
                         viewModel.clearBanners()
                     }
                 }
 
-                Column(
+                // Root Box so toast/error banners float over content without pushing the header down.
+                Box(
                     modifier = Modifier
                         .fillMaxSize()
                         .background(SlateBg)
                         .safeDrawingPadding(),
                 ) {
+                    AnimatedContent(
+                        targetState = state.screen,
+                        transitionSpec = {
+                            if (targetState == AppScreen.CHAT) {
+                                (fadeIn(tween(220, easing = FastOutSlowInEasing)) +
+                                    slideInHorizontally(tween(260, easing = FastOutSlowInEasing)) { -it / 6 }) togetherWith
+                                    (fadeOut(tween(180)) +
+                                        slideOutHorizontally(tween(220)) { it / 6 })
+                            } else {
+                                (fadeIn(tween(220, easing = FastOutSlowInEasing)) +
+                                    slideInHorizontally(tween(260, easing = FastOutSlowInEasing)) { it / 6 }) togetherWith
+                                    (fadeOut(tween(180)) +
+                                        slideOutHorizontally(tween(220)) { -it / 6 })
+                            }
+                        },
+                        label = "screenTransition",
+                    ) { targetScreen ->
+                        when (targetScreen) {
+                            AppScreen.HOST_SETUP -> HostSetupScreen(
+                                state = state,
+                                onBack = if (state.savedProfile != null && state.savedKeyPresent) {
+                                    viewModel::backToChat
+                                } else {
+                                    null
+                                },
+                                onDisconnect = viewModel::disconnect,
+                                onConnect = viewModel::saveAndConnect,
+                                onQuickConnect = viewModel::quickConnectSaved,
+                            )
+
+                            AppScreen.CHAT -> ModalNavigationDrawer(
+                                drawerState = drawerState,
+                                scrimColor = Color.Black.copy(alpha = 0.52f),
+                                drawerContent = {
+                                    AppDrawerContent(
+                                        state = state,
+                                        onRefresh = viewModel::refreshWorkspace,
+                                        onCreateProject = { name ->
+                                            scope.launch { drawerState.close() }
+                                            viewModel.createProject(name)
+                                        },
+                                        onDeleteProject = viewModel::deleteProject,
+                                        onNewChatInProject = { proj ->
+                                            scope.launch { drawerState.close() }
+                                            viewModel.openProject(proj, continueLast = false)
+                                        },
+                                        onSelectSession = { proj, sess ->
+                                            scope.launch { drawerState.close() }
+                                            viewModel.openRecentSession(proj, sess)
+                                        },
+                                        onSelectOrphanSession = { sess ->
+                                            scope.launch { drawerState.close() }
+                                            viewModel.openOrphanSession(sess)
+                                        },
+                                        onDeleteSession = viewModel::deleteSession,
+                                        onOpenProviders = {
+                                            scope.launch { drawerState.close() }
+                                            viewModel.openProviderManager()
+                                        },
+                                        onOpenHostSettings = {
+                                            scope.launch { drawerState.close() }
+                                            viewModel.openHostSettings()
+                                        },
+                                    )
+                                },
+                            ) {
+                                // Read drawer offset in graphicsLayer for zero-recomposition swipe parallax.
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .graphicsLayer {
+                                            val raw = drawerState.currentOffset
+                                            val p = if (raw.isNaN() || drawerWidthPx <= 0f) {
+                                                0f
+                                            } else {
+                                                (1f + raw / drawerWidthPx).coerceIn(0f, 1f)
+                                            }
+                                            val scale = 1f - 0.04f * p
+                                            scaleX = scale
+                                            scaleY = scale
+                                            translationX = 24.dp.toPx() * p
+                                            shape = RoundedCornerShape((24f * p).dp)
+                                            clip = p > 0.005f
+                                        },
+                                ) {
+                                    ChatScreen(
+                                        state = state,
+                                        onOpenDrawer = {
+                                            viewModel.refreshWorkspace()
+                                            scope.launch { drawerState.open() }
+                                        },
+                                        onOpenHostSettings = viewModel::openHostSettings,
+                                        onReconnect = viewModel::quickConnectSaved,
+                                        onSendPrompt = viewModel::sendPrompt,
+                                        onAbort = viewModel::abortRun,
+                                        onNewSession = viewModel::newSession,
+                                        onSwitchModel = viewModel::switchModel,
+                                        onReloadModels = viewModel::reloadModels,
+                                        onOpenProviderManager = viewModel::openProviderManager,
+                                        onSetThinking = viewModel::setThinkingLevel,
+                                        onCompact = viewModel::compactContext,
+                                        onUiConfirm = viewModel::answerExtensionUiConfirm,
+                                        onUiValue = viewModel::answerExtensionUiValue,
+                                        onUiCancel = viewModel::cancelExtensionUi,
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // Floating overlay banner positioned below header bar so it never shifts layout.
                     AnimatedVisibility(
                         visible = bannerText != null,
-                        enter = slideInVertically { -it } + fadeIn(),
-                        exit = slideOutVertically { -it } + fadeOut(),
+                        enter = slideInVertically(tween(220, easing = FastOutSlowInEasing)) { -it / 2 } + fadeIn(tween(180)),
+                        exit = slideOutVertically(tween(180, easing = FastOutSlowInEasing)) { -it / 2 } + fadeOut(tween(140)),
                         modifier = Modifier
+                            .align(Alignment.TopCenter)
                             .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 6.dp),
+                            .padding(
+                                top = if (state.screen == AppScreen.CHAT) 60.dp else 10.dp,
+                                start = 16.dp,
+                                end = 16.dp,
+                            ),
                     ) {
                         Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                             Row(
                                 modifier = Modifier
+                                    .shadow(elevation = 10.dp, shape = CircleShape)
                                     .clip(CircleShape)
                                     .background(if (isError) SlateSurface else AccentSoft)
                                     .border(
@@ -149,70 +277,6 @@ class MainActivity : ComponentActivity() {
                                     modifier = Modifier
                                         .size(16.dp)
                                         .clickable { viewModel.clearBanners() },
-                                )
-                            }
-                        }
-                    }
-
-                    Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                        when (state.screen) {
-                            AppScreen.HOST_SETUP -> HostSetupScreen(
-                                state = state,
-                                onBack = if (state.savedProfile != null && state.savedKeyPresent) {
-                                    viewModel::backToChat
-                                } else {
-                                    null
-                                },
-                                onDisconnect = viewModel::disconnect,
-                                onConnect = viewModel::saveAndConnect,
-                                onQuickConnect = viewModel::quickConnectSaved,
-                            )
-
-                            AppScreen.CHAT -> ModalNavigationDrawer(
-                                drawerState = drawerState,
-                                drawerContent = {
-                                    AppDrawerContent(
-                                        state = state,
-                                        onRefresh = viewModel::refreshWorkspace,
-                                        onCreateProject = { name ->
-                                            scope.launch { drawerState.close() }
-                                            viewModel.createProject(name)
-                                        },
-                                        onSelectProject = { proj ->
-                                            scope.launch { drawerState.close() }
-                                            viewModel.openProject(proj, continueLast = true)
-                                        },
-                                        onSelectSession = { sess ->
-                                            scope.launch { drawerState.close() }
-                                            viewModel.openRecentSession(sess)
-                                        },
-                                        onOpenProviders = {
-                                            scope.launch { drawerState.close() }
-                                            viewModel.openProviderManager()
-                                        },
-                                        onOpenHostSettings = {
-                                            scope.launch { drawerState.close() }
-                                            viewModel.openHostSettings()
-                                        },
-                                    )
-                                },
-                            ) {
-                                ChatScreen(
-                                    state = state,
-                                    onOpenDrawer = { scope.launch { drawerState.open() } },
-                                    onOpenHostSettings = viewModel::openHostSettings,
-                                    onReconnect = viewModel::quickConnectSaved,
-                                    onSendPrompt = viewModel::sendPrompt,
-                                    onAbort = viewModel::abortRun,
-                                    onNewSession = viewModel::newSession,
-                                    onSwitchModel = viewModel::switchModel,
-                                    onReloadModels = viewModel::reloadModels,
-                                    onOpenProviderManager = viewModel::openProviderManager,
-                                    onSetThinking = viewModel::setThinkingLevel,
-                                    onCompact = viewModel::compactContext,
-                                    onUiConfirm = viewModel::answerExtensionUiConfirm,
-                                    onUiValue = viewModel::answerExtensionUiValue,
-                                    onUiCancel = viewModel::cancelExtensionUi,
                                 )
                             }
                         }

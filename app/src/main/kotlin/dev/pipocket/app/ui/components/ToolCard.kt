@@ -1,6 +1,13 @@
 package dev.pipocket.app.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -14,7 +21,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -23,8 +29,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Error
-import androidx.compose.material.icons.rounded.ExpandLess
-import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material3.CircularProgressIndicator
@@ -39,6 +44,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
@@ -68,6 +74,11 @@ import dev.pipocket.rpc.ToolStatus
 fun TurnProcessSection(group: DisplayTurnItem.Process) {
     var manualExpanded by remember(group.id) { mutableStateOf<Boolean?>(null) }
     val expanded = manualExpanded ?: (group.isActive || group.hasError)
+    val chevronDeg by animateFloatAsState(
+        targetValue = if (expanded) 180f else 0f,
+        animationSpec = tween(200, easing = FastOutSlowInEasing),
+        label = "processChevron",
+    )
     val dotColor = when {
         group.hasRunning -> AmberWarn
         group.hasError -> RoseError
@@ -107,14 +118,20 @@ fun TurnProcessSection(group: DisplayTurnItem.Process) {
                 color = if (group.hasError) RoseError else TextSecondary,
             )
             Icon(
-                imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                imageVector = Icons.Rounded.KeyboardArrowDown,
                 contentDescription = null,
                 tint = TextMuted,
-                modifier = Modifier.size(16.dp),
+                modifier = Modifier
+                    .size(16.dp)
+                    .rotate(chevronDeg),
             )
         }
 
-        AnimatedVisibility(visible = expanded) {
+        AnimatedVisibility(
+            visible = expanded,
+            enter = expandVertically(tween(220, easing = FastOutSlowInEasing)) + fadeIn(tween(180)),
+            exit = shrinkVertically(tween(180, easing = FastOutSlowInEasing)) + fadeOut(tween(120)),
+        ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -146,6 +163,11 @@ fun TurnProcessSection(group: DisplayTurnItem.Process) {
 @Composable
 fun ThinkingRow(text: String) {
     var expanded by remember { mutableStateOf(false) }
+    val chevronDeg by animateFloatAsState(
+        targetValue = if (expanded) 180f else 0f,
+        animationSpec = tween(180, easing = FastOutSlowInEasing),
+        label = "thinkingChevron",
+    )
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -175,13 +197,19 @@ fun ThinkingRow(text: String) {
                 )
             }
             Icon(
-                imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                imageVector = Icons.Rounded.KeyboardArrowDown,
                 contentDescription = null,
                 tint = TextMuted,
-                modifier = Modifier.size(15.dp),
+                modifier = Modifier
+                    .size(15.dp)
+                    .rotate(chevronDeg),
             )
         }
-        AnimatedVisibility(visible = expanded) {
+        AnimatedVisibility(
+            visible = expanded,
+            enter = expandVertically(tween(200, easing = FastOutSlowInEasing)) + fadeIn(tween(150)),
+            exit = shrinkVertically(tween(160, easing = FastOutSlowInEasing)) + fadeOut(tween(110)),
+        ) {
             Text(
                 text = text,
                 fontSize = 12.sp,
@@ -196,6 +224,11 @@ fun ThinkingRow(text: String) {
 @Composable
 fun ToolExecutionRow(tool: ChatEntry.ToolExecution) {
     var expanded by remember { mutableStateOf(tool.status == ToolStatus.FAILED) }
+    val chevronDeg by animateFloatAsState(
+        targetValue = if (expanded) 180f else 0f,
+        animationSpec = tween(180, easing = FastOutSlowInEasing),
+        label = "toolChevron",
+    )
     val clipboard = LocalClipboardManager.current
 
     Column(
@@ -258,13 +291,19 @@ fun ToolExecutionRow(tool: ChatEntry.ToolExecution) {
                 )
             }
             Icon(
-                imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                imageVector = Icons.Rounded.KeyboardArrowDown,
                 contentDescription = null,
                 tint = TextMuted,
-                modifier = Modifier.size(15.dp),
+                modifier = Modifier
+                    .size(15.dp)
+                    .rotate(chevronDeg),
             )
         }
-        AnimatedVisibility(visible = expanded && (tool.argsSummary.isNotBlank() || tool.output.isNotBlank())) {
+        AnimatedVisibility(
+            visible = expanded && (tool.argsSummary.isNotBlank() || tool.output.isNotBlank()),
+            enter = expandVertically(tween(200, easing = FastOutSlowInEasing)) + fadeIn(tween(150)),
+            exit = shrinkVertically(tween(160, easing = FastOutSlowInEasing)) + fadeOut(tween(110)),
+        ) {
             Column(
                 modifier = Modifier.padding(top = 6.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),

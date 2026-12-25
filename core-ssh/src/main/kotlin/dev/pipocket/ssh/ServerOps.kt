@@ -7,6 +7,10 @@ package dev.pipocket.ssh
 object ServerOps {
     private val envVarNameRegex = Regex("^[A-Za-z_][A-Za-z0-9_]*$")
     private val httpStatusRegex = Regex("__HTTP__(\\d{3})\\s*$")
+    private val jsonCwdRegex = Regex("\"cwd\"\\s*:\\s*\"((?:\\\\.|[^\"\\\\])*)\"")
+    private val jsonNameRegex = Regex("\"name\"\\s*:\\s*\"((?:\\\\.|[^\"\\\\])*)\"")
+    private val jsonTextRegex = Regex("\"text\"\\s*:\\s*\"((?:\\\\.|[^\"\\\\])*)\"")
+    private val jsonContentStringRegex = Regex("\"content\"\\s*:\\s*\"((?:\\\\.|[^\"\\\\])*)\"")
 
     suspend fun probe(ssh: SshConnection): HostProbe {
         val script = """
@@ -86,40 +90,151 @@ object ServerOps {
         return ssh.exec(cmd)
     }
 
-    suspend fun listRecentSessions(ssh: SshConnection, limit: Int = 12): List<RemoteSessionFile> {
-        val cmd = """
-            if [ -d "${'$'}HOME/.pi/agent/sessions" ]; then
-                find "${'$'}HOME/.pi/agent/sessions" -type f -name '*.jsonl' -printf '%T@\t%p\n' 2>/dev/null \
-                | sort -rn | head -n $limit
+    internal fun buildDeleteProjectCommand(workspaceRoot: String, projectPath: String): String {
+        val rootExpr = expandTildeForShell(workspaceRoot)
+        val targetExpr = expandTildeForShell(projectPath)
+        // Refuse anything that is not a direct child of workspaceRoot after resolving symlinks.
+        return """
+            ROOT="${'$'}(cd $rootExpr 2>/dev/null && pwd -P)" || { echo "INVALID_ROOT" >&2; exit 2; }
+            TARGET="${'$'}(cd $targetExpr 2>/dev/null && pwd -P)" || { echo "NOT_FOUND" >&2; exit 2; }
+            PARENT="${'$'}(dirname "${'$'}TARGET")"
+            if [ "${'$'}TARGET" = "${'$'}ROOT" ] || [ "${'$'}PARENT" != "${'$'}ROOT" ]; then
+                echo "REFUSED_PATH" >&2
+                exit 2
             fi
+            rm -rf -- "${'$'}TARGET"
         """.trimIndent()
-        val res = ssh.exec(cmd)
+    }
+
+    suspend fun deleteProject(
+        ssh: SshConnection,
+        workspaceRoot: String,
+        projectPath: String,
+    ): ExecResult {
+        require(!projectPath.split('/').contains("..")) { "非法项目路径" }
+        return ssh.exec(buildDeleteProjectCommand(workspaceRoot, projectPath))
+    }
+
+    internal fun buildListSessionsCommand(limit: Int): String = """
+        if [ -d "${'$'}HOME/.pi/agent/sessions" ]; then
+            find "${'$'}HOME/.pi/agent/sessions" -type f -name '*.jsonl' -printf '%T@\t%p\n' 2>/dev/null \
+            | sort -rn | head -n $limit | while IFS=${'$'}'\t' read -r ts p; do
+                [ -n "${'$'}p" ] || continue
+                hdr="${'$'}(head -n 1 "${'$'}p" 2>/dev/null | tr '\n\r\t' '   ' | cut -c1-400)"
+                info="${'$'}(grep -E '"type"[[:space:]]*:[[:space:]]*"session_info"' "${'$'}p" 2>/dev/null | tail -n 1 | tr '\n\r\t' '   ' | cut -c1-300)"
+                usr="${'$'}(grep -m 1 -E '"role"[[:space:]]*:[[:space:]]*"user"' "${'$'}p" 2>/dev/null | tr '\n\r\t' '   ' | cut -c1-400)"
+                printf "SESS\t%s\t%s\t%s\t%s\t%s\n" "${'$'}ts" "${'$'}p" "${'$'}hdr" "${'$'}info" "${'$'}usr"
+            done
+        fi
+    """.trimIndent()
+
+    suspend fun listRecentSessions(ssh: SshConnection, limit: Int = 80): List<RemoteSessionFile> {
+        val res = ssh.exec(buildListSessionsCommand(limit), timeoutMs = 25_000L)
         return parseRecentSessions(res.stdout)
     }
 
     internal fun parseRecentSessions(stdout: String): List<RemoteSessionFile> =
         stdout.lineSequence()
-            .filter { it.isNotBlank() }
             .mapNotNull { line ->
-                val parts = line.split('\t', limit = 2)
-                if (parts.size < 2) null
-                else {
-                    val ts = parts[0].substringBefore('.').toLongOrNull() ?: 0L
-                    val path = parts[1].trim()
-                    RemoteSessionFile(
-                        path = path,
-                        name = path.substringAfterLast('/'),
-                        modifiedEpochSec = ts,
-                        projectHint = extractProjectHintFromSessionPath(path),
-                    )
+                when {
+                    line.startsWith("SESS\t") -> {
+                        val parts = line.split('\t', limit = 6)
+                        if (parts.size < 3) return@mapNotNull null
+                        val ts = parts[1].substringBefore('.').toLongOrNull() ?: 0L
+                        val path = parts[2].trim()
+                        val hdr = parts.getOrNull(3).orEmpty()
+                        val info = parts.getOrNull(4).orEmpty()
+                        val usr = parts.getOrNull(5).orEmpty()
+                        val cwd = extractJsonField(jsonCwdRegex, hdr)
+                        val sessionName = extractJsonField(jsonNameRegex, info)
+                        val firstPrompt = extractJsonField(jsonTextRegex, usr)
+                            .ifBlank { extractJsonField(jsonContentStringRegex, usr) }
+                            .replace(Regex("\\s+"), " ")
+                            .trim()
+                        val title = sessionName.ifBlank { firstPrompt.take(48) }
+                        val hint = cwd.trimEnd('/').substringAfterLast('/', "")
+                            .ifBlank { extractProjectHintFromSessionPath(path) }
+                        RemoteSessionFile(
+                            path = path,
+                            name = path.substringAfterLast('/'),
+                            modifiedEpochSec = ts,
+                            projectHint = hint,
+                            cwd = cwd,
+                            title = title,
+                        )
+                    }
+                    else -> null
                 }
             }
             .toList()
+
+    fun sessionMatchesProject(session: RemoteSessionFile, project: ProjectDir): Boolean {
+        val normProj = project.fullPath.trimEnd('/')
+        if (session.cwd.isNotBlank()) {
+            return session.cwd.trimEnd('/') == normProj
+        }
+        val parent = session.path.substringBeforeLast('/', "").substringAfterLast('/', "")
+        val encoded = "--" + normProj.trim('/').replace('/', '-') + "--"
+        if (parent == encoded) return true
+        return session.projectHint.isNotBlank() && session.projectHint.equals(project.name, ignoreCase = true)
+    }
+
+    internal fun buildDeleteSessionCommand(sessionPath: String): String {
+        val trimmed = sessionPath.trim()
+        require(trimmed.contains("/.pi/agent/sessions/")) { "只能删除 ~/.pi/agent/sessions 内的会话文件" }
+        require(trimmed.endsWith(".jsonl")) { "非法的会话文件类型" }
+        require(!trimmed.split('/').contains("..")) { "非法的会话路径" }
+        return "rm -f -- ${expandTildeForShell(trimmed)}"
+    }
+
+    suspend fun deleteSession(ssh: SshConnection, sessionPath: String): ExecResult =
+        ssh.exec(buildDeleteSessionCommand(sessionPath))
 
     internal fun extractProjectHintFromSessionPath(path: String): String {
         val parent = path.substringBeforeLast('/', "").substringAfterLast('/', "")
         if (!parent.startsWith("--") || !parent.endsWith("--")) return ""
         return parent.removePrefix("--").removeSuffix("--").substringAfterLast('-').ifBlank { parent }
+    }
+
+    private fun extractJsonField(regex: Regex, input: String): String {
+        val raw = regex.find(input)?.groupValues?.getOrNull(1) ?: return ""
+        return unescapeJsonString(raw)
+    }
+
+    private fun unescapeJsonString(raw: String): String {
+        val out = StringBuilder(raw.length)
+        var i = 0
+        while (i < raw.length) {
+            val ch = raw[i]
+            if (ch == '\\' && i + 1 < raw.length) {
+                when (val next = raw[i + 1]) {
+                    '"', '\\', '/' -> { out.append(next); i += 2 }
+                    'n' -> { out.append('\n'); i += 2 }
+                    'r' -> { out.append('\r'); i += 2 }
+                    't' -> { out.append('\t'); i += 2 }
+                    'b' -> { out.append('\b'); i += 2 }
+                    'f' -> { out.append('\u000C'); i += 2 }
+                    'u' -> {
+                        if (i + 5 < raw.length) {
+                            val code = raw.substring(i + 2, i + 6).toIntOrNull(16)
+                            if (code != null) {
+                                out.append(code.toChar())
+                                i += 6
+                            } else {
+                                out.append(ch); i++
+                            }
+                        } else {
+                            out.append(ch); i++
+                        }
+                    }
+                    else -> { out.append(next); i += 2 }
+                }
+            } else {
+                out.append(ch)
+                i++
+            }
+        }
+        return out.toString()
     }
 
     suspend fun readModelsJson(ssh: SshConnection): String? {

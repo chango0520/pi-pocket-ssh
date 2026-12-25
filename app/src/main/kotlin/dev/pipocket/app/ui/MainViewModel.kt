@@ -57,6 +57,7 @@ data class AppUiState(
     val projects: List<ProjectDir> = emptyList(),
     val recentSessions: List<RemoteSessionFile> = emptyList(),
     val activeProject: ProjectDir? = null,
+    val activeSessionFile: String? = null,
     val isStartingRpc: Boolean = false,
     val rpcConnected: Boolean = false,
     val transcript: TranscriptState = TranscriptState(),
@@ -309,17 +310,104 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun openRecentSession(session: RemoteSessionFile) {
+    fun openRecentSession(project: ProjectDir, session: RemoteSessionFile) {
+        openProject(project, continueLast = false, resumeSessionPath = session.path)
+    }
+
+    fun openOrphanSession(session: RemoteSessionFile) {
         val current = _state.value
-        val matched = current.projects.firstOrNull {
-            session.projectHint.isNotBlank() && it.name.equals(session.projectHint, ignoreCase = true)
-        } ?: current.activeProject
-            ?: current.projects.firstOrNull()
-            ?: run {
-                val root = current.savedProfile?.workspaceRoot ?: "~/code"
-                ProjectDir(name = session.projectHint.ifBlank { "session" }, fullPath = root, isGitRepo = false)
+        val fallback = ProjectDir(
+            name = session.projectHint.ifBlank { "session" },
+            fullPath = session.cwd.ifBlank { current.savedProfile?.workspaceRoot ?: "~/code" },
+            isGitRepo = false,
+        )
+        openProject(fallback, continueLast = false, resumeSessionPath = session.path)
+    }
+
+    fun deleteSession(session: RemoteSessionFile) {
+        viewModelScope.launch {
+            runCatching {
+                val connection = ensureConnected()
+                val res = ServerOps.deleteSession(connection, session.path)
+                if (res.exitCode != 0) {
+                    error(res.stderr.ifBlank { "删除对话失败 (exit ${res.exitCode})" })
+                }
+                val wasActive = _state.value.activeSessionFile == session.path
+                _state.update {
+                    it.copy(
+                        recentSessions = it.recentSessions.filterNot { s -> s.path == session.path },
+                        infoBanner = "已删除对话",
+                    )
+                }
+                if (wasActive) {
+                    val proj = _state.value.activeProject
+                    if (proj != null) {
+                        openProject(proj, continueLast = false)
+                    } else {
+                        closeRpc()
+                        _state.update {
+                            it.copy(activeSessionFile = null, transcript = TranscriptState(currentThinkingLevel = it.thinkingLevel))
+                        }
+                    }
+                }
+                runCatching { ServerOps.listRecentSessions(connection) }.onSuccess { updated ->
+                    _state.update { it.copy(recentSessions = updated) }
+                }
+            }.onFailure { err ->
+                _state.update { it.copy(errorBanner = "删除对话失败: ${err.message}") }
             }
-        openProject(matched, continueLast = false, resumeSessionPath = session.path)
+        }
+    }
+
+    fun deleteProject(project: ProjectDir) {
+        val profile = _state.value.savedProfile ?: return
+        viewModelScope.launch {
+            _state.update { it.copy(isRefreshing = true, errorBanner = null) }
+            runCatching {
+                val connection = ensureConnected()
+                val res = ServerOps.deleteProject(connection, profile.workspaceRoot, project.fullPath)
+                if (res.exitCode != 0) {
+                    error(res.stderr.ifBlank { "删除项目失败 (exit ${res.exitCode})" })
+                }
+                val wasActive = _state.value.activeProject?.fullPath == project.fullPath
+                val projects = ServerOps.listProjects(connection, profile.workspaceRoot)
+                val sessions = runCatching { ServerOps.listRecentSessions(connection) }
+                    .getOrDefault(_state.value.recentSessions)
+                _state.update {
+                    it.copy(
+                        isRefreshing = false,
+                        projects = projects,
+                        recentSessions = sessions,
+                        infoBanner = "已删除项目: ${project.name}",
+                    )
+                }
+                if (wasActive) {
+                    val next = projects.firstOrNull()
+                    if (next != null) {
+                        openProject(next, continueLast = true)
+                    } else {
+                        repo.clearLastProject()
+                        closeRpc()
+                        _state.update {
+                            it.copy(
+                                activeProject = null,
+                                activeSessionFile = null,
+                                rpcConnected = false,
+                                transcript = TranscriptState(),
+                                sessionStats = null,
+                            )
+                        }
+                    }
+                }
+            }.onFailure { err ->
+                _state.update {
+                    it.copy(
+                        isRefreshing = false,
+                        errorBanner = "删除项目失败: ${err.message}",
+                    )
+                }
+            }
+        }
     }
 
     fun openProject(
@@ -333,6 +421,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _state.update {
                 it.copy(
                     activeProject = project,
+                    activeSessionFile = resumeSessionPath,
                     screen = AppScreen.CHAT,
                     isStartingRpc = true,
                     rpcConnected = false,
@@ -366,6 +455,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     it.copy(
                         isStartingRpc = false,
                         rpcConnected = true,
+                        activeSessionFile = st.sessionFile ?: resumeSessionPath,
                         currentModel = st.model,
                         availableModels = models,
                         availableThinkingLevels = levels,
@@ -764,7 +854,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val stats = rpc?.let { runCatching { it.getSessionStats() }.getOrNull() }
             if (stats != null) {
-                _state.update { it.copy(sessionStats = stats) }
+                _state.update {
+                    it.copy(
+                        sessionStats = stats,
+                        activeSessionFile = stats.sessionFile ?: it.activeSessionFile,
+                    )
+                }
+            }
+            runCatching { ServerOps.listRecentSessions(ensureConnected()) }.onSuccess { sessions ->
+                _state.update { it.copy(recentSessions = sessions) }
             }
         }
     }
