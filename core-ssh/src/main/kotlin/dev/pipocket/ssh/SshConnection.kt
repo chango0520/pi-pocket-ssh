@@ -123,27 +123,26 @@ class SshConnection(
             }.apply { isDaemon = true; start() }
 
             val stdout = channel.inputStream
-            val buf = ByteArray(4096)
-            val deadline = System.currentTimeMillis() + timeoutMs
-            while (System.currentTimeMillis() < deadline) {
-                while (stdout.available() > 0) {
-                    val n = stdout.read(buf)
-                    if (n < 0) break
-                    outStream.write(buf, 0, n)
-                }
-                if (channel.isClosed) {
-                    while (stdout.available() > 0) {
+            val outThread = Thread {
+                runCatching {
+                    val buf = ByteArray(4096)
+                    while (true) {
                         val n = stdout.read(buf)
                         if (n < 0) break
                         outStream.write(buf, 0, n)
                     }
-                    break
                 }
-                Thread.sleep(30)
+            }.apply { isDaemon = true; start() }
+
+            val deadline = System.currentTimeMillis() + timeoutMs
+            while (!channel.isClosed && System.currentTimeMillis() < deadline) {
+                Thread.sleep(20)
             }
+            val remaining = (deadline - System.currentTimeMillis()).coerceAtLeast(1_000L).coerceAtMost(3_000L)
+            outThread.join(remaining)
+            errThread.join(1_000L)
             val exitCode = channel.exitStatus
             channel.disconnect()
-            errThread.join(1000)
 
             ExecResult(
                 exitCode = exitCode,

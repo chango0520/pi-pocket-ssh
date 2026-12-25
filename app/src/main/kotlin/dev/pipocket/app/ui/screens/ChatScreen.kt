@@ -303,6 +303,7 @@ fun ChatScreen(
                         fontSize = 13.sp,
                     )
                 },
+                shape = RoundedCornerShape(24.dp),
                 maxLines = 5,
                 modifier = Modifier.weight(1f),
             )
@@ -312,7 +313,7 @@ fun ChatScreen(
                     colors = IconButtonDefaults.filledIconButtonColors(containerColor = RoseError),
                     modifier = Modifier.size(48.dp),
                 ) {
-                    Icon(Icons.Rounded.Stop, "停止", tint = Color.White)
+                    Icon(Icons.Rounded.Stop, "停止", tint = Color(0xFF2A090F))
                 }
             } else {
                 FilledIconButton(
@@ -325,7 +326,7 @@ fun ChatScreen(
                     colors = IconButtonDefaults.filledIconButtonColors(containerColor = EmeraldAccent),
                     modifier = Modifier.size(48.dp),
                 ) {
-                    Icon(Icons.AutoMirrored.Rounded.Send, "发送", tint = Color(0xFF022C22))
+                    Icon(Icons.AutoMirrored.Rounded.Send, "发送", tint = Color(0xFF0B1F1C))
                 }
             }
         }
@@ -493,14 +494,14 @@ private fun UserBubble(msg: ChatEntry.UserMessage) {
         Column(
             modifier = Modifier
                 .widthIn(max = 310.dp)
-                .clip(RoundedCornerShape(14.dp))
-                .background(if (msg.isSteer) AmberWarn.copy(alpha = 0.22f) else IndigoAccent.copy(alpha = 0.28f))
+                .clip(RoundedCornerShape(18.dp))
+                .background(if (msg.isSteer) AmberWarn.copy(alpha = 0.18f) else SlateSurfaceHigh)
                 .border(
                     1.dp,
-                    if (msg.isSteer) AmberWarn.copy(alpha = 0.5f) else IndigoAccent.copy(alpha = 0.5f),
-                    RoundedCornerShape(14.dp),
+                    if (msg.isSteer) AmberWarn.copy(alpha = 0.45f) else EmeraldAccent.copy(alpha = 0.35f),
+                    RoundedCornerShape(18.dp),
                 )
-                .padding(horizontal = 12.dp, vertical = 9.dp),
+                .padding(horizontal = 14.dp, vertical = 10.dp),
         ) {
             if (msg.isSteer) {
                 Text("Steer 插话", fontSize = 10.sp, color = AmberWarn, fontWeight = FontWeight.SemiBold)
@@ -515,10 +516,10 @@ private fun AssistantBubble(msg: ChatEntry.AssistantMessage) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
+            .clip(RoundedCornerShape(18.dp))
             .background(SlateSurface)
-            .border(1.dp, SlateBorder, RoundedCornerShape(14.dp))
-            .padding(12.dp),
+            .border(1.dp, SlateBorder, RoundedCornerShape(18.dp))
+            .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         msg.blocks.forEach { block ->

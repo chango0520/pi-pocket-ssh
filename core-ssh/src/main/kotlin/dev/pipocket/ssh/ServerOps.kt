@@ -51,27 +51,37 @@ object ServerOps {
         return parseMemory(mem, swap)
     }
 
-    suspend fun listProjects(ssh: SshConnection, workspaceRoot: String): List<ProjectDir> {
+    internal fun buildListProjectsCommand(workspaceRoot: String): String {
         val rootExpr = expandTildeForShell(workspaceRoot)
-        val cmd = """
-            mkdir -p $rootExpr
-            for d in $rootExpr/*/; do
-                [ -d "${'$'}d" ] || continue
+        return """
+            ROOT=$rootExpr
+            mkdir -p "${'$'}ROOT"
+            find "${'$'}ROOT" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | sort | while IFS= read -r d; do
                 name="${'$'}(basename "${'$'}d")"
                 if [ -d "${'$'}d/.git" ]; then git=1; else git=0; fi
-                printf "%s\t%s\t%s\n" "${'$'}name" "${'$'}{d%/}" "${'$'}git"
+                printf "DIR\t%s\t%s\t%s\n" "${'$'}name" "${'$'}d" "${'$'}git"
             done
         """.trimIndent()
-        val res = ssh.exec(cmd)
-        return res.stdout.lineSequence()
-            .filter { it.isNotBlank() }
+    }
+
+    internal fun parseProjectList(stdout: String): List<ProjectDir> =
+        stdout.lineSequence()
+            .filter { it.startsWith("DIR\t") }
             .mapNotNull { line ->
                 val parts = line.split('\t')
-                if (parts.size < 3) null
-                else ProjectDir(parts[0], parts[1], parts[2] == "1")
+                if (parts.size < 4) null
+                else ProjectDir(parts[1], parts[2], parts[3].trim() == "1")
             }
             .sortedBy { it.name.lowercase() }
             .toList()
+
+    suspend fun listProjects(ssh: SshConnection, workspaceRoot: String): List<ProjectDir> {
+        val res = ssh.exec(buildListProjectsCommand(workspaceRoot))
+        val parsed = parseProjectList(res.stdout)
+        if (parsed.isEmpty() && res.exitCode != 0 && res.stderr.isNotBlank()) {
+            throw IllegalStateException("读取目录失败 (code=${res.exitCode}): ${res.stderr.trim()}")
+        }
+        return parsed
     }
 
     suspend fun createProject(
@@ -87,7 +97,7 @@ object ServerOps {
         val target = "${workspaceRoot.trimEnd('/')}/$safeName"
         val targetExpr = expandTildeForShell(target)
         val cmd = if (initGit) {
-            "mkdir -p $targetExpr && cd $targetExpr && git init -b main && pwd"
+            "mkdir -p $targetExpr && cd $targetExpr && (git init -b main >/dev/null 2>&1 || git init >/dev/null 2>&1 || true) && pwd"
         } else {
             "mkdir -p $targetExpr && cd $targetExpr && pwd"
         }

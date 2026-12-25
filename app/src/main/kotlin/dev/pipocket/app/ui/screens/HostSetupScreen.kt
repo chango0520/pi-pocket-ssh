@@ -22,7 +22,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Lock
-import androidx.compose.material.icons.rounded.RocketLaunch
 import androidx.compose.material.icons.rounded.UploadFile
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -103,23 +102,34 @@ fun HostSetupScreen(
         Spacer(Modifier.height(12.dp))
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Icon(
-                Icons.Rounded.RocketLaunch,
-                contentDescription = null,
-                tint = EmeraldAccent,
-                modifier = Modifier.size(30.dp),
-            )
+            androidx.compose.foundation.layout.Box(
+                modifier = Modifier
+                    .size(44.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(SlateSurface)
+                    .border(1.dp, SlateBorder, RoundedCornerShape(14.dp)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = "π",
+                    fontSize = 22.sp,
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = FontFamily.Serif,
+                    color = EmeraldAccent,
+                )
+            }
             Column {
                 Text(
                     text = "Pi Pocket SSH",
-                    fontSize = 22.sp,
+                    fontSize = 21.sp,
                     fontWeight = FontWeight.Bold,
+                    letterSpacing = (-0.3).sp,
                     color = TextPrimary,
                 )
                 Text(
-                    text = "直连 SSH · 自动启动 pi --mode rpc · 无需 Tailscale",
+                    text = "直连 SSH · pi --mode rpc",
                     fontSize = 12.sp,
                     color = TextSecondary,
                 )
@@ -130,27 +140,30 @@ fun HostSetupScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
+                    .clip(RoundedCornerShape(20.dp))
                     .background(SlateSurface)
-                    .border(1.dp, EmeraldAccent.copy(alpha = 0.4f), RoundedCornerShape(12.dp))
-                    .padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                    .border(1.dp, EmeraldAccent.copy(alpha = 0.35f), RoundedCornerShape(20.dp))
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Text(
-                    text = "已保存主机：${saved.username}@${saved.host}:${saved.port}",
+                    text = "${saved.username}@${saved.host}:${saved.port}",
                     fontWeight = FontWeight.SemiBold,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 13.sp,
                     color = TextPrimary,
                 )
                 Button(
                     onClick = onQuickConnect,
                     enabled = !state.isConnecting,
-                    modifier = Modifier.fillMaxWidth(),
+                    shape = androidx.compose.foundation.shape.CircleShape,
+                    modifier = Modifier.fillMaxWidth().height(46.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = EmeraldAccent),
                 ) {
                     if (state.isConnecting) {
                         CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
                     } else {
-                        Text("一键连接")
+                        Text("一键连接", fontWeight = FontWeight.SemiBold)
                     }
                 }
             }
@@ -159,10 +172,10 @@ fun HostSetupScreen(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
+                .clip(RoundedCornerShape(20.dp))
                 .background(SlateSurface)
-                .border(1.dp, SlateBorder, RoundedCornerShape(12.dp))
-                .padding(14.dp),
+                .border(1.dp, SlateBorder, RoundedCornerShape(20.dp))
+                .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Text("服务器配置", fontWeight = FontWeight.SemiBold, color = TextPrimary)
@@ -171,6 +184,7 @@ fun HostSetupScreen(
                 onValueChange = { label = it },
                 label = { Text("备注名") },
                 singleLine = true,
+                shape = RoundedCornerShape(14.dp),
                 modifier = Modifier.fillMaxWidth(),
             )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -180,6 +194,7 @@ fun HostSetupScreen(
                     label = { Text("IP 或域名") },
                     placeholder = { Text("例: your.server.ip") },
                     singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.weight(1f),
                 )
                 OutlinedTextField(
@@ -187,6 +202,7 @@ fun HostSetupScreen(
                     onValueChange = { port = it.filter(Char::isDigit) },
                     label = { Text("端口") },
                     singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     modifier = Modifier.weight(0.4f),
                 )
@@ -197,6 +213,7 @@ fun HostSetupScreen(
                     onValueChange = { username = it },
                     label = { Text("用户名") },
                     singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.weight(1f),
                 )
                 OutlinedTextField(
@@ -204,6 +221,7 @@ fun HostSetupScreen(
                     onValueChange = { workspaceRoot = it },
                     label = { Text("代码目录") },
                     singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.weight(1f),
                 )
             }
@@ -233,6 +251,7 @@ fun HostSetupScreen(
                 }
                 OutlinedButton(
                     onClick = { filePicker.launch("*/*") },
+                    shape = androidx.compose.foundation.shape.CircleShape,
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                 ) {
                     Icon(Icons.Rounded.UploadFile, null, modifier = Modifier.size(16.dp))
@@ -248,6 +267,7 @@ fun HostSetupScreen(
                 placeholder = { Text("-----BEGIN OPENSSH PRIVATE KEY-----") },
                 minLines = 3,
                 maxLines = 5,
+                shape = RoundedCornerShape(14.dp),
                 textStyle = androidx.compose.ui.text.TextStyle(
                     fontFamily = FontFamily.Monospace,
                     fontSize = 11.sp,
@@ -260,6 +280,7 @@ fun HostSetupScreen(
                 label = { Text("私钥密码（无密码留空）") },
                 visualTransformation = PasswordVisualTransformation(),
                 singleLine = true,
+                shape = RoundedCornerShape(14.dp),
                 modifier = Modifier.fillMaxWidth(),
             )
 
@@ -278,12 +299,13 @@ fun HostSetupScreen(
             Button(
                 onClick = { onConnect(label, host, port, username, workspaceRoot, privateKeyPem, passphrase) },
                 enabled = !state.isConnecting,
-                modifier = Modifier.fillMaxWidth(),
+                shape = androidx.compose.foundation.shape.CircleShape,
+                modifier = Modifier.fillMaxWidth().height(46.dp),
             ) {
                 if (state.isConnecting) {
                     CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
                 } else {
-                    Text("保存并连接")
+                    Text("保存并连接", fontWeight = FontWeight.SemiBold)
                 }
             }
         }

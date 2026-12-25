@@ -54,6 +54,7 @@ data class AppUiState(
     val savedKeyPresent: Boolean = false,
     val isConnecting: Boolean = false,
     val isConnected: Boolean = false,
+    val isRefreshing: Boolean = false,
     val errorBanner: String? = null,
     val infoBanner: String? = null,
     val probe: HostProbe? = null,
@@ -201,8 +202,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         projects = projects,
                         recentSessions = sessions,
                         screen = AppScreen.PROJECTS,
-                        infoBanner = probe.piVersion?.let { v -> "Pi 已就绪: $v" }
-                            ?: "警告：未在默认 PATH 中检测到 pi，请检查安装",
+                        infoBanner = if (probe.piVersion == null) {
+                            "警告：未在默认 PATH 中检测到 pi，请检查安装"
+                        } else {
+                            null
+                        },
                     )
                 }
                 startMemoryPolling()
@@ -222,15 +226,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val connection = ssh ?: return
         val profile = _state.value.savedProfile ?: return
         viewModelScope.launch {
+            _state.update { it.copy(isRefreshing = true) }
             runCatching {
                 val projects = ServerOps.listProjects(connection, profile.workspaceRoot)
                 val sessions = ServerOps.listRecentSessions(connection)
                 val mem = ServerOps.fetchMemory(connection)
                 _state.update {
-                    it.copy(projects = projects, recentSessions = sessions, memory = mem ?: it.memory)
+                    it.copy(
+                        isRefreshing = false,
+                        projects = projects,
+                        recentSessions = sessions,
+                        memory = mem ?: it.memory,
+                    )
                 }
             }.onFailure { err ->
-                _state.update { it.copy(errorBanner = "刷新失败: ${err.message}") }
+                _state.update {
+                    it.copy(
+                        isRefreshing = false,
+                        errorBanner = "刷新失败: ${err.message}",
+                    )
+                }
             }
         }
     }
@@ -239,15 +254,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val connection = ssh ?: return
         val profile = _state.value.savedProfile ?: return
         viewModelScope.launch {
+            _state.update { it.copy(isRefreshing = true, errorBanner = null) }
             runCatching {
                 val res = ServerOps.createProject(connection, profile.workspaceRoot, name, initGit = true)
                 if (res.exitCode != 0) {
-                    error(res.stderr.ifBlank { res.stdout })
+                    error(res.stderr.ifBlank { res.stdout.ifBlank { "创建目录失败 (exit ${res.exitCode})" } })
                 }
-                refreshProjects()
-                _state.update { it.copy(infoBanner = "已创建项目并初始化 Git: $name") }
+                val projects = ServerOps.listProjects(connection, profile.workspaceRoot)
+                val sessions = runCatching { ServerOps.listRecentSessions(connection) }
+                    .getOrDefault(_state.value.recentSessions)
+                _state.update {
+                    it.copy(
+                        isRefreshing = false,
+                        projects = projects,
+                        recentSessions = sessions,
+                        infoBanner = "已创建项目: $name",
+                    )
+                }
             }.onFailure { err ->
-                _state.update { it.copy(errorBanner = err.message ?: "创建项目失败") }
+                _state.update {
+                    it.copy(
+                        isRefreshing = false,
+                        errorBanner = err.message ?: "创建项目失败",
+                    )
+                }
             }
         }
     }

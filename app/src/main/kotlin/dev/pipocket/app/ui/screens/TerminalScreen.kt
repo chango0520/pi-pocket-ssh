@@ -129,6 +129,7 @@ fun TerminalScreen(
                 onValueChange = { cmd = it },
                 placeholder = { Text("输入命令…", fontSize = 13.sp) },
                 singleLine = true,
+                shape = androidx.compose.foundation.shape.RoundedCornerShape(20.dp),
                 textStyle = androidx.compose.ui.text.TextStyle(
                     fontFamily = FontFamily.Monospace,
                     fontSize = 13.sp,
