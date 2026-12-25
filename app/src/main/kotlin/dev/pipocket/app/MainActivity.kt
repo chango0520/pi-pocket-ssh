@@ -73,13 +73,60 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
-                Box(
+                androidx.compose.foundation.layout.Column(
                     modifier = Modifier
                         .fillMaxSize()
                         .background(SlateBg)
                         .safeDrawingPadding(),
                 ) {
-                    Box(modifier = Modifier.fillMaxSize()) {
+                    AnimatedVisibility(
+                        visible = bannerText != null,
+                        enter = slideInVertically { -it } + fadeIn(),
+                        exit = slideOutVertically { -it } + fadeOut(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 6.dp),
+                    ) {
+                        val shape = if (isError) RoundedCornerShape(18.dp) else CircleShape
+                        Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                            Row(
+                                modifier = Modifier
+                                    .clip(shape)
+                                    .background(if (isError) SlateSurface else AccentSoft)
+                                    .border(
+                                        1.dp,
+                                        if (isError) RoseError.copy(alpha = 0.55f) else EmeraldAccent.copy(alpha = 0.45f),
+                                        shape,
+                                    )
+                                    .clickable { viewModel.clearBanners() }
+                                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(7.dp)
+                                        .clip(CircleShape)
+                                        .background(if (isError) RoseError else EmeraldAccent),
+                                )
+                                Text(
+                                    text = bannerText.orEmpty(),
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = if (isError) RoseError else TextPrimary,
+                                    modifier = Modifier.weight(1f, fill = false),
+                                )
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = "关闭",
+                                    tint = TextSecondary,
+                                    modifier = Modifier.size(14.dp),
+                                )
+                            }
+                        }
+                    }
+
+                    Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                         when (state.screen) {
                             AppScreen.HOST_SETUP -> HostSetupScreen(
                                 state = state,
@@ -122,51 +169,6 @@ class MainActivity : ComponentActivity() {
                                 onReconnect = { viewModel.openTerminal() },
                                 onSendLine = viewModel::sendTerminalLine,
                                 onSendRaw = viewModel::sendTerminalRaw,
-                            )
-                        }
-                    }
-
-                    AnimatedVisibility(
-                        visible = bannerText != null,
-                        enter = slideInVertically { -it } + fadeIn(),
-                        exit = slideOutVertically { -it } + fadeOut(),
-                        modifier = Modifier
-                            .align(Alignment.TopCenter)
-                            .padding(horizontal = 16.dp, vertical = 10.dp),
-                    ) {
-                        val shape = if (isError) RoundedCornerShape(18.dp) else CircleShape
-                        Row(
-                            modifier = Modifier
-                                .clip(shape)
-                                .background(if (isError) SlateSurface else AccentSoft)
-                                .border(
-                                    1.dp,
-                                    if (isError) RoseError.copy(alpha = 0.55f) else EmeraldAccent.copy(alpha = 0.45f),
-                                    shape,
-                                )
-                                .clickable { viewModel.clearBanners() }
-                                .padding(horizontal = 14.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(7.dp)
-                                    .clip(CircleShape)
-                                    .background(if (isError) RoseError else EmeraldAccent),
-                            )
-                            Text(
-                                text = bannerText.orEmpty(),
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = if (isError) RoseError else TextPrimary,
-                                modifier = Modifier.weight(1f, fill = false),
-                            )
-                            Icon(
-                                imageVector = Icons.Rounded.Close,
-                                contentDescription = "关闭",
-                                tint = TextSecondary,
-                                modifier = Modifier.size(14.dp),
                             )
                         }
                     }

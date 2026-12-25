@@ -188,9 +188,11 @@ class PiRpcClient(
 
     private suspend fun writeJson(obj: JsonObject) {
         val bytes = (obj.toString() + "\n").toByteArray(StandardCharsets.UTF_8)
-        writeMutex.withLock {
-            stdin.write(bytes)
-            stdin.flush()
+        kotlinx.coroutines.withContext(Dispatchers.IO) {
+            writeMutex.withLock {
+                stdin.write(bytes)
+                stdin.flush()
+            }
         }
     }
 

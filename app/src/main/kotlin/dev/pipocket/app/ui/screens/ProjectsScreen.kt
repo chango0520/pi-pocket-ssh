@@ -310,23 +310,10 @@ fun ProjectsScreen(
                             color = TextPrimary,
                         )
                         Text(
-                            text = "在 ${state.savedProfile?.workspaceRoot ?: "~/code"} 中创建新项目，会自动初始化 Git。",
+                            text = "点右上角「新建」在 ${state.savedProfile?.workspaceRoot ?: "~/code"} 中创建并自动 git init。",
                             fontSize = 12.sp,
                             color = TextSecondary,
                         )
-                        Spacer(Modifier.height(2.dp))
-                        Button(
-                            onClick = { showCreateDialog = true },
-                            shape = CircleShape,
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = AccentSoft,
-                                contentColor = EmeraldAccent,
-                            ),
-                        ) {
-                            Icon(Icons.Rounded.Add, null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("创建第一个项目", fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                        }
                     }
                 }
             }

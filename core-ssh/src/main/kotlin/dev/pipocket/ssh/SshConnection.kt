@@ -108,6 +108,7 @@ class SshConnection(
             channel.inputStream = null
             val outStream = ByteArrayOutputStream()
             val errStream = ByteArrayOutputStream()
+            val stdout = channel.inputStream
             val errInput = channel.errStream
             channel.connect(timeoutMs.toInt().coerceAtMost(30_000))
 
@@ -122,7 +123,6 @@ class SshConnection(
                 }
             }.apply { isDaemon = true; start() }
 
-            val stdout = channel.inputStream
             val outThread = Thread {
                 runCatching {
                     val buf = ByteArray(4096)

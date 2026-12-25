@@ -3,9 +3,12 @@ package dev.pipocket.app.ui.screens
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -16,10 +19,13 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.UploadFile
@@ -38,6 +44,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -47,10 +54,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.pipocket.app.ui.AppUiState
+import dev.pipocket.app.ui.theme.AccentSoft
 import dev.pipocket.app.ui.theme.EmeraldAccent
 import dev.pipocket.app.ui.theme.SlateBg
 import dev.pipocket.app.ui.theme.SlateBorder
 import dev.pipocket.app.ui.theme.SlateSurface
+import dev.pipocket.app.ui.theme.SlateSurfaceHigh
+import dev.pipocket.app.ui.theme.TextMuted
 import dev.pipocket.app.ui.theme.TextPrimary
 import dev.pipocket.app.ui.theme.TextSecondary
 
@@ -71,6 +81,7 @@ fun HostSetupScreen(
     val context = LocalContext.current
     val saved = state.savedProfile
 
+    val hasSaved = saved != null && state.savedKeyPresent
     var label by remember(saved) { mutableStateOf(saved?.label ?: "Azure Pi") }
     var host by remember(saved) { mutableStateOf(saved?.host ?: "") }
     var port by remember(saved) { mutableStateOf((saved?.port ?: 22).toString()) }
@@ -78,6 +89,7 @@ fun HostSetupScreen(
     var workspaceRoot by remember(saved) { mutableStateOf(saved?.workspaceRoot ?: "~/code") }
     var privateKeyPem by remember { mutableStateOf("") }
     var passphrase by remember { mutableStateOf("") }
+    var configExpanded by remember(hasSaved) { mutableStateOf(!hasSaved) }
 
     val filePicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.GetContent(),
@@ -97,24 +109,24 @@ fun HostSetupScreen(
             .background(SlateBg)
             .verticalScroll(rememberScrollState())
             .padding(20.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(if (hasSaved) 36.dp else 12.dp))
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            androidx.compose.foundation.layout.Box(
+            Box(
                 modifier = Modifier
-                    .size(44.dp)
-                    .clip(RoundedCornerShape(14.dp))
+                    .size(48.dp)
+                    .clip(RoundedCornerShape(16.dp))
                     .background(SlateSurface)
-                    .border(1.dp, SlateBorder, RoundedCornerShape(14.dp)),
+                    .border(1.dp, SlateBorder, RoundedCornerShape(16.dp)),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
                     text = "π",
-                    fontSize = 22.sp,
+                    fontSize = 24.sp,
                     fontWeight = FontWeight.Bold,
                     fontFamily = FontFamily.Serif,
                     color = EmeraldAccent,
@@ -123,9 +135,9 @@ fun HostSetupScreen(
             Column {
                 Text(
                     text = "Pi Pocket SSH",
-                    fontSize = 21.sp,
+                    fontSize = 22.sp,
                     fontWeight = FontWeight.Bold,
-                    letterSpacing = (-0.3).sp,
+                    letterSpacing = (-0.4).sp,
                     color = TextPrimary,
                 )
                 Text(
@@ -136,34 +148,79 @@ fun HostSetupScreen(
             }
         }
 
-        if (saved != null && state.savedKeyPresent) {
+        if (hasSaved && saved != null) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(20.dp))
+                    .clip(RoundedCornerShape(24.dp))
                     .background(SlateSurface)
-                    .border(1.dp, EmeraldAccent.copy(alpha = 0.35f), RoundedCornerShape(20.dp))
-                    .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                    .border(1.dp, EmeraldAccent.copy(alpha = 0.35f), RoundedCornerShape(24.dp))
+                    .padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                Text(
-                    text = "${saved.username}@${saved.host}:${saved.port}",
-                    fontWeight = FontWeight.SemiBold,
-                    fontFamily = FontFamily.Monospace,
-                    fontSize = 13.sp,
-                    color = TextPrimary,
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = saved.label,
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = TextPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = "${saved.username}@${saved.host}:${saved.port}",
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 12.sp,
+                            color = TextSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Row(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(AccentSoft)
+                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(EmeraldAccent),
+                        )
+                        Text(
+                            text = saved.workspaceRoot,
+                            fontSize = 11.sp,
+                            fontFamily = FontFamily.Monospace,
+                            color = EmeraldAccent,
+                        )
+                    }
+                }
                 Button(
                     onClick = onQuickConnect,
                     enabled = !state.isConnecting,
-                    shape = androidx.compose.foundation.shape.CircleShape,
-                    modifier = Modifier.fillMaxWidth().height(46.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = EmeraldAccent),
+                    shape = CircleShape,
+                    modifier = Modifier.fillMaxWidth().height(52.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = EmeraldAccent,
+                        contentColor = Color(0xFF0B1F1C),
+                    ),
                 ) {
                     if (state.isConnecting) {
-                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(20.dp),
+                            strokeWidth = 2.dp,
+                            color = Color(0xFF0B1F1C),
+                        )
                     } else {
-                        Text("一键连接", fontWeight = FontWeight.SemiBold)
+                        Text("一键连接", fontSize = 15.sp, fontWeight = FontWeight.Bold)
                     }
                 }
             }
@@ -178,7 +235,48 @@ fun HostSetupScreen(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Text("服务器配置", fontWeight = FontWeight.SemiBold, color = TextPrimary)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable(enabled = hasSaved) { configExpanded = !configExpanded }
+                    .padding(vertical = 2.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = if (hasSaved) "服务器配置" else "配置服务器",
+                        fontWeight = FontWeight.SemiBold,
+                        color = TextPrimary,
+                    )
+                    if (hasSaved && !configExpanded) {
+                        Text(
+                            text = "点击展开修改地址、目录或更换私钥",
+                            fontSize = 11.sp,
+                            color = TextMuted,
+                        )
+                    }
+                }
+                if (hasSaved) {
+                    Box(
+                        modifier = Modifier
+                            .size(30.dp)
+                            .clip(CircleShape)
+                            .background(SlateSurfaceHigh),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = if (configExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                            contentDescription = if (configExpanded) "折叠配置" else "展开配置",
+                            tint = TextSecondary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+            }
+            AnimatedVisibility(visible = configExpanded) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             OutlinedTextField(
                 value = label,
                 onValueChange = { label = it },
@@ -299,13 +397,15 @@ fun HostSetupScreen(
             Button(
                 onClick = { onConnect(label, host, port, username, workspaceRoot, privateKeyPem, passphrase) },
                 enabled = !state.isConnecting,
-                shape = androidx.compose.foundation.shape.CircleShape,
+                shape = CircleShape,
                 modifier = Modifier.fillMaxWidth().height(46.dp),
             ) {
                 if (state.isConnecting) {
                     CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
                 } else {
                     Text("保存并连接", fontWeight = FontWeight.SemiBold)
+                }
+            }
                 }
             }
         }

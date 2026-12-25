@@ -32,6 +32,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.nio.charset.StandardCharsets
 import java.util.UUID
 
@@ -80,6 +82,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val repo = HostRepository(application)
     private val _state = MutableStateFlow(AppUiState())
     val state: StateFlow<AppUiState> = _state.asStateFlow()
+
+    private val reconnectMutex = Mutex()
 
     private var ssh: SshConnection? = null
     private var rpc: PiRpcClient? = null
@@ -222,12 +226,36 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private suspend fun ensureConnected(): SshConnection = reconnectMutex.withLock {
+        val current = ssh
+        if (current != null && current.isConnected) return current
+
+        val profile = _state.value.savedProfile ?: error("SSH 未连接")
+        val creds = savedCreds ?: error("SSH 未连接")
+        val newConn = SshConnection(
+            knownHostsFile = repo.knownHostsFile,
+            onConfirmNewHost = { target, msg ->
+                val deferred = CompletableDeferred<Boolean>()
+                _state.update {
+                    it.copy(pendingHostKeyPrompt = HostKeyPrompt(target, msg, deferred))
+                }
+                kotlinx.coroutines.runBlocking { deferred.await() }
+            },
+        )
+        newConn.connect(profile, creds)
+        ssh = newConn
+        SshForegroundService.start(getApplication(), "已连接 ${profile.username}@${profile.host}")
+        _state.update { it.copy(isConnected = true) }
+        startMemoryPolling()
+        newConn
+    }
+
     fun refreshProjects() {
-        val connection = ssh ?: return
         val profile = _state.value.savedProfile ?: return
         viewModelScope.launch {
             _state.update { it.copy(isRefreshing = true) }
             runCatching {
+                val connection = ensureConnected()
                 val projects = ServerOps.listProjects(connection, profile.workspaceRoot)
                 val sessions = ServerOps.listRecentSessions(connection)
                 val mem = ServerOps.fetchMemory(connection)
@@ -251,11 +279,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun createProject(name: String) {
-        val connection = ssh ?: return
         val profile = _state.value.savedProfile ?: return
         viewModelScope.launch {
             _state.update { it.copy(isRefreshing = true, errorBanner = null) }
             runCatching {
+                val connection = ensureConnected()
                 val res = ServerOps.createProject(connection, profile.workspaceRoot, name, initGit = true)
                 if (res.exitCode != 0) {
                     error(res.stderr.ifBlank { res.stdout.ifBlank { "创建目录失败 (exit ${res.exitCode})" } })
@@ -287,7 +315,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         continueLast: Boolean = false,
         resumeSessionPath: String? = null,
     ) {
-        val connection = ssh ?: return
         viewModelScope.launch {
             closeRpc()
             _state.update {
@@ -301,6 +328,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
             try {
+                val connection = ensureConnected()
                 val client = connection.openPiRpc(
                     workingDir = project.fullPath,
                     resumeSessionPath = resumeSessionPath,
@@ -514,10 +542,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun runQuickCommand(command: String, label: String) {
-        val connection = ssh ?: return
         val project = _state.value.activeProject ?: return
         viewModelScope.launch {
             runCatching {
+                val connection = ensureConnected()
                 val res = ServerOps.runInProject(connection, project.fullPath, command)
                 val out = buildString {
                     if (res.stdout.isNotBlank()) append(res.stdout.trim())
@@ -576,10 +604,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun openTerminal(initialCommand: String? = null) {
-        val connection = ssh ?: return
         viewModelScope.launch {
             closeShell()
             try {
+                val connection = ensureConnected()
                 val handle = connection.openInteractiveShell()
                 shell = handle
                 _state.update { it.copy(terminalConnected = true, terminalOutput = "") }
@@ -669,15 +697,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private fun closeRpc() {
         rpcCollectorJob?.cancel()
         rpcCollectorJob = null
-        rpc?.close()
+        val oldRpc = rpc
         rpc = null
+        if (oldRpc != null) {
+            Thread { runCatching { oldRpc.close() } }.apply { isDaemon = true; start() }
+        }
     }
 
     private fun closeShell() {
         shellReaderJob?.cancel()
         shellReaderJob = null
-        shell?.close()
+        val oldShell = shell
         shell = null
+        if (oldShell != null) {
+            Thread { runCatching { oldShell.close() } }.apply { isDaemon = true; start() }
+        }
     }
 
     private fun disconnectInternal() {
@@ -685,8 +719,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         memPollJob = null
         closeRpc()
         closeShell()
-        ssh?.close()
+        val oldSsh = ssh
         ssh = null
+        if (oldSsh != null) {
+            Thread { runCatching { oldSsh.close() } }.apply { isDaemon = true; start() }
+        }
         SshForegroundService.stop(getApplication())
     }
 
